@@ -24,7 +24,10 @@ vi.mock('#/api', () => api);
 vi.mock('#/locales', () => ({ $t: (key: string) => key }));
 vi.mock('#/router/routes', () => ({ accessRoutes: [], coreRouteNames: ['Login'] }));
 vi.mock('@vben/access', () => ({
-  generateAccessible: async () => ({ accessibleMenus: [], accessibleRoutes: [] }),
+  generateAccessible: async (_mode: string, { routes }: { routes: { path: string }[] }) => ({
+    accessibleMenus: routes.map(({ path }) => ({ path })),
+    accessibleRoutes: routes,
+  }),
 }));
 vi.mock('@vben/icons', () => ({ BookOpenText: {}, Inbox: {}, List: {}, Settings: {} }));
 vi.mock('@vben/utils', () => ({ startProgress: vi.fn(), stopProgress: vi.fn() }));
@@ -71,6 +74,56 @@ beforeEach(() => {
 });
 
 describe('管理台登录', () => {
+  it('重新认证时项目初始化失败，保持过期状态并允许重试', async () => {
+    const { auth, access } = await createLoginContext();
+    api.loginApi.mockResolvedValue({ ...session, user: account });
+    await auth.authLogin(credentials);
+    access.setAccessToken(null);
+    access.setLoginExpired(true);
+    vi.mocked(notification.success).mockClear();
+    api.listProjectsApi.mockRejectedValueOnce(new Error('暂时无法加载项目'));
+
+    await auth.authLogin(credentials);
+    expect(access.loginExpired).toBe(true);
+    expect(access.isAccessChecked).toBe(false);
+    expect(access.accessToken).toBeNull();
+    expect(notification.success).not.toHaveBeenCalled();
+
+    await auth.authLogin(credentials);
+    expect(access.isAccessChecked).toBe(true);
+    expect(access.loginExpired).toBe(false);
+    expect(notification.success).toHaveBeenCalledOnce();
+  });
+
+  it('会话过期后先失败再成功，恢复当前页面并重新获取项目菜单', async () => {
+    const { auth, access, router } = await createLoginContext();
+    api.loginApi.mockResolvedValue({ ...session, user: account });
+    api.listProjectsApi.mockResolvedValueOnce([{ id: 'first', name: '旧项目' }]);
+    await auth.authLogin(credentials);
+    await router.replace('/projects?tab=active#current');
+    expect(access.getMenuByPath('/projects/first')).toBeDefined();
+    access.setAccessToken(null);
+    access.setLoginExpired(true);
+    vi.mocked(notification.success).mockClear();
+
+    api.loginApi.mockRejectedValueOnce({ status: 401 });
+    await auth.authLogin(credentials);
+    expect(access.loginExpired).toBe(true);
+    expect(access.isAccessChecked).toBe(false);
+    expect(access.accessMenus).toEqual([]);
+    expect(notification.success).not.toHaveBeenCalled();
+
+    api.listProjectsApi.mockResolvedValueOnce([{ id: 'second', name: '新项目' }]);
+    await auth.authLogin(credentials);
+    expect(api.listProjectsApi).toHaveBeenCalledTimes(2);
+    expect(access.getMenuByPath('/projects/first')).toBeUndefined();
+    expect(access.getMenuByPath('/projects/second')).toBeDefined();
+    expect(access.isAccessChecked).toBe(true);
+    expect(access.loginExpired).toBe(false);
+    expect(router.currentRoute.value.fullPath).toBe('/projects?tab=active#current');
+    expect(notification.success).toHaveBeenCalledOnce();
+  });
+
   it('重复提交时只发送一次请求，保留第一笔登录的结果', async () => {
     const { auth, router } = await createLoginContext();
     api.loginApi.mockResolvedValue({ ...session, user: account });

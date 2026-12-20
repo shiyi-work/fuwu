@@ -95,6 +95,13 @@ export const useAuthStore = defineStore('auth', () => {
       accessStore.setAccessCodes(userInfo.permissions);
 
       if (accessStore.loginExpired) {
+        // 重新认证时项目授权可能改变。即使仍停留在原页面，也要让守卫重建导航。
+        const { path, query, hash } = router.currentRoute.value;
+        accessStore.setIsAccessChecked(false);
+        const failure = await router.replace({ path, query, hash, force: true });
+        if (failure || !accessStore.isAccessChecked) {
+          throw new Error('重新认证后未能恢复项目导航');
+        }
         accessStore.setLoginExpired(false);
       } else if (onSuccess) {
         await onSuccess();
