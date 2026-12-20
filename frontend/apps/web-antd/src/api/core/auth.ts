@@ -1,6 +1,9 @@
+import type { AccountRecord } from '#/api/platform';
+
 import { useAccessStore } from '@vben/stores';
 
 import { baseRequestClient, requestClient } from '#/api/request';
+import { sanitizeRequestError } from '#/api/request-errors';
 
 export namespace AuthApi {
   /** 登录接口参数 */
@@ -13,6 +16,7 @@ export namespace AuthApi {
   export interface LoginResult {
     accessToken: string;
     expiresAt: number;
+    user?: AccountRecord & { homePath: string };
   }
 
   export interface RefreshTokenResult {
@@ -35,11 +39,13 @@ export namespace AuthApi {
  */
 export async function loginApi(data: AuthApi.LoginParams) {
   try {
-    return await requestClient.post<AuthApi.LoginResult>('/auth/login', data);
-  } catch {
-    // Do not let an Axios error containing the submitted password
-    // escape into Vue's unhandled-event logging or a caller's diagnostics.
-    throw new Error('登录失败，请检查账号密码或服务连接');
+    // 高负载时口令校验可能超过默认十秒。仅延长登录请求，不重发口令。
+    return await requestClient.post<AuthApi.LoginResult>('/auth/login', data, {
+      timeout: 30_000,
+    });
+  } catch (error) {
+    // 只保留经过筛选的错误码，避免将表单、请求头或响应内容传给界面。
+    throw sanitizeRequestError(error);
   }
 }
 

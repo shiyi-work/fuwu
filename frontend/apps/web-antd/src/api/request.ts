@@ -57,7 +57,9 @@ function createRequestClient(baseURL: string, options?: RequestClientOptions) {
     fulfilled: async (config) => {
       const accessStore = useAccessStore();
 
-      config.headers.Authorization = formatToken(accessStore.accessToken);
+      config.headers.Authorization = config.url === '/auth/login'
+        ? null
+        : formatToken(accessStore.accessToken);
       config.headers['Accept-Language'] = preferences.app.locale;
       return config;
     },
@@ -72,16 +74,20 @@ function createRequestClient(baseURL: string, options?: RequestClientOptions) {
     }),
   );
 
-  // token过期的处理
-  client.addResponseInterceptor(
-    authenticateResponseInterceptor({
-      client,
-      doReAuthenticate,
-      doRefreshToken,
-      enableRefreshToken: preferences.app.enableRefreshToken,
-      formatToken,
-    }),
-  );
+  const session = authenticateResponseInterceptor({
+    client,
+    doReAuthenticate,
+    doRefreshToken,
+    enableRefreshToken: preferences.app.enableRefreshToken,
+    formatToken,
+  });
+  client.addResponseInterceptor({
+    rejected(error) {
+      // 登录表单的 401 由表单处理，避免触发会话重置或自动重放登录请求。
+      if (error?.config?.url === '/auth/login' || !session.rejected) throw error;
+      return session.rejected(error);
+    },
+  });
 
   // 通用的错误处理,如果没有进入上面的错误处理逻辑，就会进入这里
   client.addResponseInterceptor(
@@ -94,10 +100,11 @@ function createRequestClient(baseURL: string, options?: RequestClientOptions) {
         // 会话过期由统一认证流程处理。
         return;
       }
-      // AWS 与安装页面按当前账号、区域或项目展示错误，避免旧请求干扰新查询。
       const { method, url = '' } = error?.config ?? {};
+      if (url === '/auth/login') return;
       // 对象存储表单就地展示固定提示，避免同一次保存再弹出通用错误。
       if (url === '/settings/storage') return;
+      // AWS 与安装页面按当前账号、区域或项目展示错误，避免旧请求干扰新查询。
       if (/^\/(?:aws-accounts|installations)(?:\/|$)/.test(url) ||
         url === '/deployments/profiles' || url.startsWith('/deployments/targets/')) return;
       // 发行页在对应项目卡片内展示错误，轮询重试期间也不重复弹窗。

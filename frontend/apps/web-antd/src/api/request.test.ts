@@ -9,6 +9,7 @@ vi.mock('@vben/stores', () => ({ useAccessStore: () => ({ accessToken: 'test-tok
 
 import { getLatestGitHubReleaseApi, getReleaseSyncJobApi, syncLatestGitHubReleaseApi } from './release';
 import { requestClient } from './request';
+import { loginApi } from './core/auth';
 
 const adapter = requestClient.instance.defaults.adapter;
 
@@ -22,6 +23,21 @@ afterEach(() => {
   requestClient.instance.defaults.adapter = adapter;
   vi.clearAllMocks();
   vi.restoreAllMocks();
+});
+
+describe('登录请求', () => {
+  it.each([401, 503])('失败时只交给登录表单提示（%s）', async (status) => {
+    const submit = vi.fn(async (config) => {
+      throw { config, response: { status, data: {}, headers: {} } };
+    });
+    requestClient.instance.defaults.adapter = submit;
+    await expect(loginApi({ username: 'tester', password: 'fixture' }))
+      .rejects.toMatchObject({ status });
+    expect(submit).toHaveBeenCalledOnce();
+    expect(submit.mock.calls[0]![0].headers.get('Authorization')).toBeFalsy();
+    expect(handleSessionExpired).not.toHaveBeenCalled();
+    expect(notifyError).not.toHaveBeenCalled();
+  });
 });
 
 describe('发行请求的错误提示', () => {
