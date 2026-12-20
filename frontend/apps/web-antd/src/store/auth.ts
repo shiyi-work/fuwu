@@ -99,6 +99,7 @@ export const useAuthStore = defineStore('auth', () => {
         const { path, query, hash } = router.currentRoute.value;
         accessStore.setIsAccessChecked(false);
         const failure = await router.replace({ path, query, hash, force: true });
+        // 恢复到同一地址是预期行为。导航未被拦截且守卫已重建权限才算成功。
         if (failure || !accessStore.isAccessChecked) {
           throw new Error('重新认证后未能恢复项目导航');
         }
@@ -138,7 +139,7 @@ export const useAuthStore = defineStore('auth', () => {
       userStore.setUserInfo(null);
       const description = initializing
         ? '用户资料或项目加载失败，请稍后重新登录。'
-        : '登录失败，请检查账号密码或服务连接';
+        : '登录失败，请检查账号密码或服务连接。';
       notification.error({
         description: timedOut ? '服务器响应超时，请稍后重试。' : description,
         duration: 3,

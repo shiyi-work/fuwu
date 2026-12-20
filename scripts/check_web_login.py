@@ -1,4 +1,4 @@
-"""用临时 SQLite 数据库、真实 Django API 和构建后的管理台验收网页登录。"""
+"""在独立进程中用临时 SQLite 数据库、真实 Django API 和构建后的管理台验收网页登录。"""
 
 import argparse
 import json
@@ -41,6 +41,7 @@ def main():
         sys.path.insert(0, str(ROOT))
         from django.core.servers.basehttp import ThreadedWSGIServer, WSGIRequestHandler
         from django.core.wsgi import get_wsgi_application
+        from django.test import override_settings
         from django.urls import path
         from django.views.static import serve
 
@@ -53,10 +54,12 @@ def main():
             def log_message(self, *args):
                 pass
 
-        urlpatterns.extend([
+        # 仅在本次验收中提供前端资源，保留项目原始 URL 配置。
+        browser_urls = (
+            *urlpatterns,
             path("", serve, {"document_root": DIST, "path": "index.html"}),
             path("<path:path>", serve, {"document_root": DIST}),
-        ])
+        )
         repo = get_service().repository
         repo.ensure_project("visible", name="网页验收项目", repository="example/visible")
         repo.ensure_project("hidden", name="范围外项目", repository="example/hidden")
@@ -68,8 +71,11 @@ def main():
             "roles": ["viewer"], "project_ids": ["visible"],
         })
 
-        with make_server("127.0.0.1", args.port, app, server_class=ThreadedWSGIServer,
-                         handler_class=QuietHandler) as server:
+        with (
+            override_settings(ROOT_URLCONF=browser_urls),
+            make_server("127.0.0.1", args.port, app, server_class=ThreadedWSGIServer,
+                        handler_class=QuietHandler) as server,
+        ):
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:

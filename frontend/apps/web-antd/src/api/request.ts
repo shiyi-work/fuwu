@@ -1,7 +1,7 @@
 /**
  * 该文件可自行根据业务逻辑进行调整
  */
-import type { RequestClientOptions } from '@vben/request';
+import type { InternalAxiosRequestConfig, RequestClientOptions } from '@vben/request';
 
 import { useAppConfig } from '@vben/hooks';
 import { preferences } from '@vben/preferences';
@@ -28,7 +28,11 @@ function createRequestClient(baseURL: string, options?: RequestClientOptions) {
     baseURL,
   });
   // 在发出请求时确定提示归属。并发初始化时，首个失败可能先结束登录状态。
-  const loginRequests = new WeakSet<object>();
+  const loginRequests = new WeakSet<InternalAxiosRequestConfig>();
+
+  function isLoginRequest(config?: InternalAxiosRequestConfig) {
+    return typeof config === 'object' && config !== null && loginRequests.has(config);
+  }
 
   /**
    * 重新认证逻辑
@@ -67,7 +71,11 @@ function createRequestClient(baseURL: string, options?: RequestClientOptions) {
       )) {
         loginRequests.add(config);
       }
-      config.headers.Authorization = submitting ? null : formatToken(accessStore.accessToken);
+      if (submitting) {
+        config.headers.delete('Authorization');
+      } else {
+        config.headers.Authorization = formatToken(accessStore.accessToken);
+      }
       config.headers['Accept-Language'] = preferences.app.locale;
       return config;
     },
@@ -92,7 +100,7 @@ function createRequestClient(baseURL: string, options?: RequestClientOptions) {
   client.addResponseInterceptor({
     rejected(error) {
       // 登录表单的 401 由表单处理，避免触发会话重置或自动重放登录请求。
-      if (loginRequests.has(error?.config) || !session.rejected) throw error;
+      if (isLoginRequest(error?.config) || !session.rejected) throw error;
       return session.rejected(error);
     },
   });
@@ -104,7 +112,7 @@ function createRequestClient(baseURL: string, options?: RequestClientOptions) {
       // bounded HTTP status here; response bodies and request config may carry
       // credentials or other user data.
       const status = error?.response?.status;
-      if (status === 401 || loginRequests.has(error?.config)) {
+      if (status === 401 || isLoginRequest(error?.config)) {
         // 登录由表单统一提示，其余 401 由会话过期流程处理。
         return;
       }

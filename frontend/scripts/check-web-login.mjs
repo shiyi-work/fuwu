@@ -38,10 +38,12 @@ try {
   const secret = page.locator('input[autocomplete="current-password"]');
   const submit = page.locator('button[aria-label="login"]');
   const avatar = page.getByAltText('验收用户').first();
+  const logout = page.getByRole('menuitem', { name: /退出登录/ });
+  const progress = page.locator('#nprogress');
   async function capture(name) {
     if (screenshots) {
-      await page.locator('#nprogress').waitFor({ state: 'hidden' });
-      await page.screenshot({ path: join(screenshots, name), animations: 'disabled' });
+      await progress.waitFor({ state: 'detached' });
+      await page.screenshot({ path: join(screenshots, name) });
     }
   }
   async function checkProjects(phase) {
@@ -55,6 +57,7 @@ try {
     assert.equal(await page.getByText('注册项目').count(), 0);
     step = phase + '显示用户头像';
     await avatar.waitFor();
+    await progress.waitFor({ state: 'detached' });
   }
 
   await page.goto(`${origin}/#/projects`);
@@ -69,7 +72,7 @@ try {
   await username.fill('web-viewer');
   await secret.fill('invalid-test-input');
   await submit.click();
-  await page.getByText('登录失败，请检查账号密码或服务连接', { exact: true }).waitFor();
+  await page.getByText('登录失败，请检查账号密码或服务连接。', { exact: true }).waitFor();
   assert.deepEqual(statuses('/api/auth/login'), [401]);
   assert.deepEqual(statuses('/api/projects'), []);
   console.log('PASS 无效输入返回 401，停留在登录页');
@@ -92,12 +95,14 @@ try {
   step = '打开用户菜单';
   await avatar.click();
   await page.getByText('web-viewer', { exact: true }).waitFor();
+  // 等待弹出菜单完成动画，不在截图时强制结束过渡。
+  await logout.click({ trial: true });
   step = '保存项目页截图';
   await capture('02-projects.png');
   console.log('PASS 刷新后仍显示正确身份和项目范围');
 
   step = '打开退出对话框';
-  await page.getByRole('menuitem', { name: /退出登录/ }).click();
+  await logout.click();
   step = '确认退出';
   await page.getByText('是否退出登录？').waitFor();
   await page.getByRole('dialog').getByRole('button', { name: /确\s*认/ }).click();

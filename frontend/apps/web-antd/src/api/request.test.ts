@@ -28,6 +28,14 @@ afterEach(() => {
 });
 
 describe('登录请求', () => {
+  it.each([undefined, 'invalid'])('错误缺少有效请求配置时仍保留安全的状态码（%s）', async (config) => {
+    requestClient.instance.defaults.adapter = async () => {
+      throw { config, response: { status: 503, data: {}, headers: {} } };
+    };
+    await expect(requestClient.get('/projects')).rejects.toMatchObject({ status: 503 });
+    expect(notifyError).toHaveBeenCalledOnce();
+  });
+
   it('旧版登录的第二个请求较晚失败时仍由表单统一提示', async () => {
     loginState.loginLoading = true;
     let rejectLater!: () => void;
@@ -65,7 +73,7 @@ describe('登录请求', () => {
     await expect(loginApi({ username: 'tester', password: 'fixture' }))
       .rejects.toMatchObject({ status });
     expect(submit).toHaveBeenCalledOnce();
-    expect(submit.mock.calls[0]![0].headers.get('Authorization')).toBeFalsy();
+    expect(submit.mock.calls[0]![0].headers.has('Authorization')).toBe(false);
     expect(handleSessionExpired).not.toHaveBeenCalled();
     expect(notifyError).not.toHaveBeenCalled();
   });
