@@ -107,7 +107,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -t selectors < <(grep -oE 'tests/test_[[:alnum:]_]+\.py(::[[:alnum:]_]+)+' docs/TESTING.md | sort -u)
+          mapfile -t selectors < <(grep -oE 'tests/test_[[:alnum:]_]+\.py(::[[:alnum:]_]+)*' docs/TESTING.md | sort -u)
           test "${#selectors[@]}" -gt 0
           uv run pytest --collect-only -q "${selectors[@]}"
 
