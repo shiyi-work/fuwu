@@ -1,8 +1,8 @@
 # 项目台账
 
-更新时间为 2026-12-21。
+更新时间为 2026-12-20（UTC）。
 
-## 2026-12-21 Fuwu 0.2.4 正式发布与生产验收
+## 2026-12-20（UTC）Fuwu 0.2.4 正式发布与生产验收
 
 - [认证改动 #4](https://github.com/shiyi-work/fuwu/pull/4) 和[发行 PR #5](https://github.com/shiyi-work/fuwu/pull/5) 已合并。[正式标签 v0.2.4](https://github.com/shiyi-work/fuwu/releases/tag/v0.2.4) 指向 `a62e6f33d447486f6d763e777a234565d2fa5696`，由[组织 CD](https://github.com/shiyi-work/fuwu/actions/runs/50690791155) 于 2026-12-20 22:51:55 UTC 发布。
 - [发行 CI](https://github.com/shiyi-work/fuwu/actions/runs/50690474858) 四项通过。后端 366 项通过、2 项跳过、506 个子测试通过，前端 253 项、类型检查和生产构建通过。版本、锁文件、Django 检查、隔离代理和临时账号 Chrome 登录与注销验收均通过。
