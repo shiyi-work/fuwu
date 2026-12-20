@@ -1,4 +1,5 @@
 import type { AccountRecord } from '#/api/platform';
+import type { FuwuRequestConfig } from '#/api/request';
 
 import { useAccessStore } from '@vben/stores';
 
@@ -97,6 +98,7 @@ export async function logoutApi() {
 /**
  * 获取用户权限码
  */
-export async function getAccessCodesApi() {
-  return requestClient.get<string[]>('/auth/codes');
+export async function getAccessCodesApi(context?: 'login') {
+  const config: FuwuRequestConfig = { loginInitialization: context === 'login' };
+  return requestClient.get<string[]>('/auth/codes', config);
 }

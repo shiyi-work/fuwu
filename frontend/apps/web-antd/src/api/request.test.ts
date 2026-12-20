@@ -10,7 +10,9 @@ vi.mock('@vben/stores', () => ({ useAccessStore: () => ({ accessToken: 'test-tok
 
 import { getLatestGitHubReleaseApi, getReleaseSyncJobApi, syncLatestGitHubReleaseApi } from './release';
 import { requestClient } from './request';
-import { loginApi } from './core/auth';
+import { getAccessCodesApi, loginApi } from './core/auth';
+import { getUserInfoApi } from './core/user';
+import { listProjectsApi } from './platform';
 
 const adapter = requestClient.instance.defaults.adapter;
 
@@ -46,8 +48,8 @@ describe('登录请求', () => {
         rejectLater = () => reject(error);
       });
     };
-    const profile = requestClient.get('/user/info');
-    const codes = requestClient.get('/auth/codes');
+    const profile = getUserInfoApi('login');
+    const codes = getAccessCodesApi('login');
     await expect(profile).rejects.toMatchObject({ status: 503 });
     loginState.loginLoading = false;
     rejectLater();
@@ -55,14 +57,24 @@ describe('登录请求', () => {
     expect(notifyError).not.toHaveBeenCalled();
   });
 
-  it.each(['/projects', '/auth/codes', '/user/info'])('初始化 %s 失败时不重复提示', async (path) => {
+  it.each([listProjectsApi, getAccessCodesApi, getUserInfoApi])('初始化与普通查询并发失败时只提示普通查询的错误', async (query) => {
     rejectRequest(503, 'unavailable');
     loginState.loginLoading = true;
-    await expect(requestClient.get(path)).rejects.toMatchObject({ status: 503 });
-    expect(notifyError).not.toHaveBeenCalled();
-    loginState.loginLoading = false;
-    await expect(requestClient.get(path)).rejects.toMatchObject({ status: 503 });
+    await Promise.all([
+      expect(query('login')).rejects.toMatchObject({ status: 503 }),
+      expect(query()).rejects.toMatchObject({ status: 503 }),
+    ]);
     expect(notifyError).toHaveBeenCalledOnce();
+  });
+
+  it('登录时普通项目请求的 401 仍会触发会话过期处理', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    rejectRequest(401, 'authentication_required');
+    loginState.loginLoading = true;
+    await expect(listProjectsApi('login')).rejects.toMatchObject({ status: 401 });
+    expect(handleSessionExpired).not.toHaveBeenCalled();
+    await expect(listProjectsApi()).rejects.toMatchObject({ status: 401 });
+    expect(handleSessionExpired).toHaveBeenCalledOnce();
   });
 
   it.each([401, 503])('失败时只交给登录表单提示（%s）', async (status) => {

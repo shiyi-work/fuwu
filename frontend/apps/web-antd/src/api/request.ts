@@ -1,7 +1,7 @@
 /**
  * 该文件可自行根据业务逻辑进行调整
  */
-import type { InternalAxiosRequestConfig, RequestClientOptions } from '@vben/request';
+import type { RequestClientConfig, RequestClientOptions } from '@vben/request';
 
 import { useAppConfig } from '@vben/hooks';
 import { preferences } from '@vben/preferences';
@@ -22,17 +22,18 @@ import { rejectWithSanitizedRequestError } from './request-errors';
 
 const { apiURL } = useAppConfig(import.meta.env, import.meta.env.PROD);
 
+// 标记只保存在本次请求配置中，不写入 HTTP 头或查询参数。
+export type FuwuRequestConfig = RequestClientConfig & { loginInitialization?: boolean };
+
+function isLoginRequest(config?: FuwuRequestConfig) {
+  return config?.url === '/auth/login' || config?.loginInitialization === true;
+}
+
 function createRequestClient(baseURL: string, options?: RequestClientOptions) {
   const client = new RequestClient({
     ...options,
     baseURL,
   });
-  // 在发出请求时确定提示归属。并发初始化时，首个失败可能先结束登录状态。
-  const loginRequests = new WeakSet<InternalAxiosRequestConfig>();
-
-  function isLoginRequest(config?: InternalAxiosRequestConfig) {
-    return typeof config === 'object' && config !== null && loginRequests.has(config);
-  }
 
   /**
    * 重新认证逻辑
@@ -63,15 +64,7 @@ function createRequestClient(baseURL: string, options?: RequestClientOptions) {
     fulfilled: async (config) => {
       const accessStore = useAccessStore();
 
-      const submitting = config.url === '/auth/login';
-      if (submitting || (
-        config.method === 'get' &&
-        ['/user/info', '/auth/codes', '/projects'].includes(config.url ?? '') &&
-        useAuthStore().loginLoading
-      )) {
-        loginRequests.add(config);
-      }
-      if (submitting) {
+      if (config.url === '/auth/login') {
         config.headers.delete('Authorization');
       } else {
         config.headers.Authorization = formatToken(accessStore.accessToken);

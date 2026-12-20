@@ -203,6 +203,7 @@ describe('管理台登录', () => {
     expect(user.userInfo).toMatchObject({ realName: account.displayName, userId: account.id });
     expect(api.loginApi).toHaveBeenCalledExactlyOnceWith(credentials);
     expect(api.listProjectsApi).toHaveBeenCalledTimes(1);
+    expect(api.listProjectsApi).toHaveBeenCalledWith('login');
     expect(api.getUserInfoApi).not.toHaveBeenCalled();
     expect(api.getAccessCodesApi).not.toHaveBeenCalled();
   });
@@ -231,12 +232,16 @@ describe('管理台登录', () => {
     expect(access.accessCodes).toEqual(account.permissions);
     expect(api.getUserInfoApi).toHaveBeenCalledTimes(1);
     expect(api.getAccessCodesApi).toHaveBeenCalledTimes(1);
+    expect(api.getUserInfoApi).toHaveBeenCalledWith('login');
+    expect(api.getAccessCodesApi).toHaveBeenCalledWith('login');
 
     api.getAccessCodesApi.mockResolvedValue([]);
     await refreshProjectNavigation(router);
 
     expect(access.accessCodes).toEqual([]);
     expect(api.getAccessCodesApi).toHaveBeenCalledTimes(2);
+    expect(api.listProjectsApi).toHaveBeenLastCalledWith(undefined);
+    expect(api.getAccessCodesApi).toHaveBeenLastCalledWith(undefined);
   });
 
   it.each([

@@ -119,7 +119,7 @@ function setupAccessGuard(router: Router) {
       router,
       // 则会在菜单中显示，但是访问会被重定向到403
       routes: accessRoutes,
-    }, accessCodes);
+    }, accessCodes, authStore.loginLoading ? 'login' : undefined);
 
     // 保存菜单信息和路由信息
     accessStore.setAccessMenus(accessibleMenus);

@@ -47,8 +47,8 @@ async function resolveLoginProfile(user: AuthApi.LoginResult['user']): Promise<L
 
   // 兼容只返回会话或用户字段不完整的旧服务。
   const [profile, permissions] = await Promise.all([
-    getUserInfoApi(),
-    getAccessCodesApi(),
+    getUserInfoApi('login'),
+    getAccessCodesApi('login'),
   ]);
   if (
     !hasText(profile?.userId) ||

@@ -1,4 +1,5 @@
 import type { UserInfo } from '@vben/types';
+import type { FuwuRequestConfig } from '#/api/request';
 
 import { requestClient } from '#/api/request';
 
@@ -12,6 +13,7 @@ export type FuwuUserInfo = Pick<
 /**
  * 获取用户信息
  */
-export async function getUserInfoApi() {
-  return requestClient.get<FuwuUserInfo>('/user/info');
+export async function getUserInfoApi(context?: 'login') {
+  const config: FuwuRequestConfig = { loginInitialization: context === 'login' };
+  return requestClient.get<FuwuUserInfo>('/user/info', config);
 }

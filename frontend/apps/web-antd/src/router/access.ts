@@ -11,10 +11,11 @@ import { accessRoutes } from '#/router/routes';
 async function generateAccess(
   options: GenerateMenuAndRoutesOptions,
   accessCodes?: string[],
+  context?: 'login',
 ) {
   const [projects, codes] = await Promise.all([
-    listProjectsApi(),
-    accessCodes ?? getAccessCodesApi(),
+    listProjectsApi(context),
+    accessCodes ?? getAccessCodesApi(context),
   ]);
   useAccessStore().setAccessCodes(codes);
   const projectRoutes: RouteRecordRaw[] = projects.map((project, index) => {
