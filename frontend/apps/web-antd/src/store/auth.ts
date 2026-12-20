@@ -16,17 +16,23 @@ import { sanitizeRedirectPath } from '#/router/redirect';
 
 type LoginProfile = FuwuUserInfo & { permissions: string[] };
 
+function hasText(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isCodeList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(hasText);
+}
+
 async function resolveLoginProfile(user: AuthApi.LoginResult['user']): Promise<LoginProfile> {
   if (
     user &&
-    typeof user.id === 'string' && user.id.trim() &&
-    typeof user.username === 'string' && user.username.trim() &&
+    hasText(user.id) &&
+    hasText(user.username) &&
     typeof user.displayName === 'string' &&
     typeof user.homePath === 'string' &&
-    Array.isArray(user.roles) &&
-    user.roles.every((role) => typeof role === 'string') &&
-    Array.isArray(user.permissions) &&
-    user.permissions.every((code) => typeof code === 'string')
+    isCodeList(user.roles) &&
+    isCodeList(user.permissions)
   ) {
     // 与 /user/info 的字段和角色映射保持一致，避免进入项目列表前重复请求。
     return {
@@ -44,6 +50,14 @@ async function resolveLoginProfile(user: AuthApi.LoginResult['user']): Promise<L
     getUserInfoApi(),
     getAccessCodesApi(),
   ]);
+  if (
+    !hasText(profile?.userId) ||
+    !hasText(profile.username) ||
+    (profile.roles !== undefined && !isCodeList(profile.roles)) ||
+    !isCodeList(permissions)
+  ) {
+    throw new Error('用户资料或权限不完整');
+  }
   return { ...profile, permissions };
 }
 
@@ -67,12 +81,14 @@ export const useAuthStore = defineStore('auth', () => {
     if (loginLoading.value) return { userInfo: null };
 
     let userInfo: LoginProfile | null = null;
+    let initializing = false;
     loginLoading.value = true;
     try {
       const { accessToken, user } = await loginApi(params);
-      if (typeof accessToken !== 'string' || !accessToken.trim()) {
+      if (!hasText(accessToken)) {
         throw new Error('登录响应缺少会话');
       }
+      initializing = true;
       accessStore.setAccessToken(accessToken);
       userInfo = await resolveLoginProfile(user);
       userStore.setUserInfo(userInfo);
@@ -113,10 +129,11 @@ export const useAuthStore = defineStore('auth', () => {
       accessStore.setRefreshToken(null);
       accessStore.setAccessCodes([]);
       userStore.setUserInfo(null);
+      const description = initializing
+        ? '用户资料或项目加载失败，请稍后重新登录。'
+        : '登录失败，请检查账号密码或服务连接';
       notification.error({
-        description: timedOut
-          ? '服务器响应超时，请稍后重试。'
-          : '登录失败，请检查账号密码或服务连接',
+        description: timedOut ? '服务器响应超时，请稍后重试。' : description,
         duration: 3,
         message: '登录失败',
       });

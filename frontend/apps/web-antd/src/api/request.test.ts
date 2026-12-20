@@ -2,9 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const notifyError = vi.hoisted(() => vi.fn());
 const handleSessionExpired = vi.hoisted(() => vi.fn());
+const loginState = vi.hoisted(() => ({ loginLoading: false }));
 
 vi.mock('ant-design-vue', () => ({ message: { error: notifyError } }));
-vi.mock('#/store', () => ({ useAuthStore: () => ({ handleSessionExpired }) }));
+vi.mock('#/store', () => ({ useAuthStore: () => ({ ...loginState, handleSessionExpired }) }));
 vi.mock('@vben/stores', () => ({ useAccessStore: () => ({ accessToken: 'test-token' }) }));
 
 import { getLatestGitHubReleaseApi, getReleaseSyncJobApi, syncLatestGitHubReleaseApi } from './release';
@@ -20,12 +21,23 @@ function rejectRequest(status: number, code: string) {
 }
 
 afterEach(() => {
+  loginState.loginLoading = false;
   requestClient.instance.defaults.adapter = adapter;
   vi.clearAllMocks();
   vi.restoreAllMocks();
 });
 
 describe('登录请求', () => {
+  it.each(['/projects', '/auth/codes', '/user/info'])('初始化 %s 失败时不重复提示', async (path) => {
+    rejectRequest(503, 'unavailable');
+    loginState.loginLoading = true;
+    await expect(requestClient.get(path)).rejects.toMatchObject({ status: 503 });
+    expect(notifyError).not.toHaveBeenCalled();
+    loginState.loginLoading = false;
+    await expect(requestClient.get(path)).rejects.toMatchObject({ status: 503 });
+    expect(notifyError).toHaveBeenCalledOnce();
+  });
+
   it.each([401, 503])('失败时只交给登录表单提示（%s）', async (status) => {
     const submit = vi.fn(async (config) => {
       throw { config, response: { status, data: {}, headers: {} } };

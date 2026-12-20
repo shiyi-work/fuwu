@@ -102,6 +102,12 @@ function createRequestClient(baseURL: string, options?: RequestClientOptions) {
       }
       const { method, url = '' } = error?.config ?? {};
       if (url === '/auth/login') return;
+      // 登录过程中由表单提示资料或项目加载失败，普通页面请求仍使用全局提示。
+      if (
+        method === 'get' &&
+        ['/user/info', '/auth/codes', '/projects'].includes(url) &&
+        useAuthStore().loginLoading
+      ) return;
       // 对象存储表单就地展示固定提示，避免同一次保存再弹出通用错误。
       if (url === '/settings/storage') return;
       // AWS 与安装页面按当前账号、区域或项目展示错误，避免旧请求干扰新查询。

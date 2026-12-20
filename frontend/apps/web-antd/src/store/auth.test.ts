@@ -1,4 +1,5 @@
 import { useAccessStore, useUserStore } from '@vben/stores';
+import { startProgress, stopProgress } from '@vben/utils';
 
 import { notification } from 'ant-design-vue';
 import { createPinia } from 'pinia';
@@ -51,7 +52,6 @@ async function createLoginContext() {
       { path: '/projects', name: 'Projects', component: {} },
     ],
   });
-  router.onError(() => {});
   createRouterGuard(router);
   const app = createApp({});
   app.use(pinia);
@@ -181,10 +181,31 @@ describe('管理台登录', () => {
     expect(api.getAccessCodesApi).toHaveBeenCalledTimes(2);
   });
 
-  it('项目范围初始化失败时清除刚加载的登录资料和权限', async () => {
-    api.loginApi.mockResolvedValue({ ...session, user: account });
-    api.listProjectsApi.mockRejectedValue(new Error('项目范围读取失败'));
+  it.each([
+    ['资料为空', null, []],
+    ['缺少用户标识', { username: account.username }, []],
+    ['用户名为空', { userId: account.id, username: ' ' }, []],
+    ['权限无效', { userId: account.id, username: account.username }, [null]],
+  ])('旧版服务返回%s时不能进入项目页', async (_label, profile, codes) => {
+    api.loginApi.mockResolvedValue(session);
+    api.getUserInfoApi.mockResolvedValue(profile);
+    api.getAccessCodesApi.mockResolvedValue(codes);
     const { access, auth, router, user } = await createLoginContext();
+    await auth.authLogin(credentials);
+    expect(access.accessToken).toBeNull();
+    expect(access.isAccessChecked).toBe(false);
+    expect(user.userInfo).toBeNull();
+    expect(router.currentRoute.value.path).toBe('/auth/login');
+    expect(api.listProjectsApi).not.toHaveBeenCalled();
+    expect(notification.error).toHaveBeenCalledOnce();
+  });
+
+  it('项目范围初始化失败时清除登录资料和进度，允许再次登录', async () => {
+    api.loginApi.mockResolvedValue({ ...session, user: account });
+    api.listProjectsApi.mockRejectedValueOnce(new Error('项目范围读取失败'));
+    const { access, auth, router, user } = await createLoginContext();
+    vi.mocked(startProgress).mockClear();
+    vi.mocked(stopProgress).mockClear();
 
     const result = await auth.authLogin(credentials);
 
@@ -193,5 +214,14 @@ describe('管理台登录', () => {
     expect(access.accessCodes).toEqual([]);
     expect(user.userInfo).toBeNull();
     expect(router.currentRoute.value.path).toBe('/auth/login');
+    expect(startProgress).toHaveBeenCalledOnce();
+    expect(stopProgress).toHaveBeenCalledOnce();
+    expect(notification.error).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ description: '用户资料或项目加载失败，请稍后重新登录。' }),
+    );
+
+    await auth.authLogin(credentials);
+    expect(router.currentRoute.value.path).toBe('/projects');
+    expect(access.accessCodes).toEqual(account.permissions);
   });
 });

@@ -29,15 +29,17 @@ function setupCommonGuard(router: Router) {
     return true;
   });
 
-  router.afterEach((to) => {
-    // 记录页面是否加载,如果已经加载，后续的页面切换动画等效果不在重复执行
-
-    loadedPaths.add(to.path);
-
-    // 关闭页面加载进度条
+  function finishProgress() {
     if (preferences.transition.progress) {
       stopProgress();
     }
+  }
+
+  // 权限或项目初始化抛错时，Vue Router 不会执行 afterEach。
+  router.onError(finishProgress);
+  router.afterEach((to, _from, failure) => {
+    if (!failure) loadedPaths.add(to.path);
+    finishProgress();
   });
 }
 
