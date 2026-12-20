@@ -25,13 +25,10 @@ import {
   message,
 } from 'ant-design-vue';
 
-import {
-  getSystemUpdateApi,
-  getSystemUpdateJobApi,
-  startSystemUpdateApi,
-} from '#/api';
+import { getSystemUpdateApi, getSystemUpdateJobApi } from '#/api';
 
-const JOB_STORAGE_KEY = 'fuwu.system-update.job-id';
+import { clearJobId, pendingSubmission, storedJobId, submitOnce } from './submission';
+
 const TERMINAL_STATUSES = new Set<SystemUpdateJob['status']>([
   'succeeded',
   'failed',
@@ -108,35 +105,6 @@ const jobColor = computed(() => {
 });
 const updateBusy = computed(() => starting.value || Boolean(trackedJobId.value));
 
-function saveJobId(jobId: string) {
-  try {
-    if (typeof window !== 'undefined') {
-      window.sessionStorage.setItem(JOB_STORAGE_KEY, jobId);
-      return true;
-    }
-  } catch {
-    return false;
-  }
-  return false;
-}
-
-function clearJobId() {
-  try {
-    if (typeof window !== 'undefined') window.sessionStorage.removeItem(JOB_STORAGE_KEY);
-  } catch {
-    // The current page can continue tracking the job without browser storage.
-  }
-}
-
-function storedJobId() {
-  try {
-    if (typeof window === 'undefined') return '';
-    return window.sessionStorage.getItem(JOB_STORAGE_KEY) || '';
-  } catch {
-    return '';
-  }
-}
-
 function stopPolling() {
   if (pollTimer !== undefined) clearTimeout(pollTimer);
   pollTimer = undefined;
@@ -173,9 +141,15 @@ async function pollJob() {
     current = await getSystemUpdateJobApi(id);
   } catch (cause) {
     if (disposed || !canManage.value || id !== trackedJobId.value) return;
-    if (!retryRead(cause, pollJob)) {
+    if (retryRead(cause, pollJob)) return;
+    if ((cause as SafeRequestError | null)?.status === 404) {
+      clearJobId();
+      trackedJobId.value = '';
+      job.value = undefined;
+      notice.value = '无法读取更新任务，记录不存在。请先核对当前版本，避免重复提交。';
+      await load();
+    } else {
       error.value = '无法读取更新任务，请检查登录状态、权限和任务 ID。';
-      if ((cause as SafeRequestError | null)?.status === 404) clearJobId();
     }
     return;
   }
@@ -226,17 +200,21 @@ function showUpdateConfirm() {
   confirmOpen.value = true;
 }
 
-async function startUpdate() {
+function startUpdate() {
   if (!canManage.value || !update.value?.updateAvailable || updateBusy.value || loading.value) return;
+  void followSubmission(submitOnce(update.value.tag));
+}
+
+async function followSubmission(submission: ReturnType<typeof submitOnce>) {
   starting.value = true;
   error.value = '';
   notice.value = '';
   try {
-    const created = await startSystemUpdateApi(update.value.tag);
-    if (!saveJobId(created.jobId)) {
+    const { created, persisted } = await submission;
+    if (disposed || !canManage.value) return;
+    if (!persisted) {
       notice.value = '更新任务已提交，但浏览器无法保存任务 ID；请保持本页打开直至任务完成。';
     }
-    if (disposed || !canManage.value) return;
     trackedJobId.value = created.jobId;
     job.value = created;
     confirmOpen.value = false;
@@ -252,6 +230,11 @@ async function startUpdate() {
 
 onMounted(() => {
   if (!canManage.value) return;
+  const pending = pendingSubmission();
+  if (pending) {
+    void followSubmission(pending);
+    return;
+  }
   // 恢复任务不依赖 GitHub 最新版本查询，重启期间直接跟踪原任务。
   trackedJobId.value = storedJobId();
   if (trackedJobId.value) void pollJob();
@@ -273,6 +256,7 @@ onBeforeUnmount(() => {
       :message="`服务暂时不可用，${retrySeconds} 秒后自动重试${trackedJobId ? '原任务查询，请勿重复提交' : '版本查询'}。`"
       show-icon type="warning" class="mb-4"
     />
+    <div v-if="canManage && starting && !update" class="mb-4">正在等待更新任务编号…</div>
     <div v-if="canManage && trackedJobId && !job" class="mb-4">更新任务 ID：{{ trackedJobId }}</div>
     <Spin v-if="canManage" :spinning="loading && !job">
       <Card v-if="job" class="mb-4" title="更新任务">

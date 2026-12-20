@@ -232,6 +232,10 @@ describe('系统更新自动恢复', () => {
     expect(api.startSystemUpdateApi).not.toHaveBeenCalled();
     expect(host.textContent).not.toContain('自动重试');
     expect(host.textContent).toContain('无法读取更新任务');
+    if (status === 404) {
+      expect(sessionStorage.getItem(key)).toBeNull();
+      expect(host.textContent).toContain('重新检查');
+    }
   });
 
   it.each(['failed', 'rolled_back'])('任务 %s 时结束轮询并清理缓存', async (status) => {
@@ -255,6 +259,25 @@ describe('系统更新自动恢复', () => {
     expect(api.startSystemUpdateApi).toHaveBeenCalledOnce();
     expect(api.getSystemUpdateJobApi).not.toHaveBeenCalled();
     expect(host.textContent).toContain('避免重复提交');
+  });
+
+  it('提交响应返回前离开再进入，接续原提交且仅发起一次轮询', async () => {
+    let accept!: (value: typeof current) => void;
+    api.startSystemUpdateApi.mockImplementationOnce(() => new Promise((r) => { accept = r; }));
+    api.getSystemUpdateJobApi.mockResolvedValueOnce(done);
+    await mount();
+    await click('在线更新');
+    await click('开始更新');
+    app!.unmount();
+    host.remove();
+    await mount();
+    expect(host.textContent).not.toContain('在线更新');
+    accept(current);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.startSystemUpdateApi).toHaveBeenCalledOnce();
+    expect(api.getSystemUpdateJobApi).toHaveBeenCalledExactlyOnceWith(current.jobId);
+    expect(host.textContent).toContain('更新成功');
+    expect(sessionStorage.getItem(key)).toBeNull();
   });
 
   it('离开时取消已安排的重试，返回后只恢复旧任务', async () => {
