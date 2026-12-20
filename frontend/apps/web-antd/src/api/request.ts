@@ -27,6 +27,8 @@ function createRequestClient(baseURL: string, options?: RequestClientOptions) {
     ...options,
     baseURL,
   });
+  // 在发出请求时确定提示归属。并发初始化时，首个失败可能先结束登录状态。
+  const loginRequests = new WeakSet<object>();
 
   /**
    * 重新认证逻辑
@@ -57,9 +59,15 @@ function createRequestClient(baseURL: string, options?: RequestClientOptions) {
     fulfilled: async (config) => {
       const accessStore = useAccessStore();
 
-      config.headers.Authorization = config.url === '/auth/login'
-        ? null
-        : formatToken(accessStore.accessToken);
+      const submitting = config.url === '/auth/login';
+      if (submitting || (
+        config.method === 'get' &&
+        ['/user/info', '/auth/codes', '/projects'].includes(config.url ?? '') &&
+        useAuthStore().loginLoading
+      )) {
+        loginRequests.add(config);
+      }
+      config.headers.Authorization = submitting ? null : formatToken(accessStore.accessToken);
       config.headers['Accept-Language'] = preferences.app.locale;
       return config;
     },
@@ -84,7 +92,7 @@ function createRequestClient(baseURL: string, options?: RequestClientOptions) {
   client.addResponseInterceptor({
     rejected(error) {
       // 登录表单的 401 由表单处理，避免触发会话重置或自动重放登录请求。
-      if (error?.config?.url === '/auth/login' || !session.rejected) throw error;
+      if (loginRequests.has(error?.config) || !session.rejected) throw error;
       return session.rejected(error);
     },
   });
@@ -96,18 +104,11 @@ function createRequestClient(baseURL: string, options?: RequestClientOptions) {
       // bounded HTTP status here; response bodies and request config may carry
       // credentials or other user data.
       const status = error?.response?.status;
-      if (status === 401) {
-        // 会话过期由统一认证流程处理。
+      if (status === 401 || loginRequests.has(error?.config)) {
+        // 登录由表单统一提示，其余 401 由会话过期流程处理。
         return;
       }
       const { method, url = '' } = error?.config ?? {};
-      if (url === '/auth/login') return;
-      // 登录过程中由表单提示资料或项目加载失败，普通页面请求仍使用全局提示。
-      if (
-        method === 'get' &&
-        ['/user/info', '/auth/codes', '/projects'].includes(url) &&
-        useAuthStore().loginLoading
-      ) return;
       // 对象存储表单就地展示固定提示，避免同一次保存再弹出通用错误。
       if (url === '/settings/storage') return;
       // AWS 与安装页面按当前账号、区域或项目展示错误，避免旧请求干扰新查询。

@@ -28,6 +28,25 @@ afterEach(() => {
 });
 
 describe('登录请求', () => {
+  it('旧版登录的第二个请求较晚失败时仍由表单统一提示', async () => {
+    loginState.loginLoading = true;
+    let rejectLater!: () => void;
+    requestClient.instance.defaults.adapter = (config) => {
+      const error = { config, response: { status: 503, data: {}, headers: {} } };
+      if (config.url === '/user/info') return Promise.reject(error);
+      return new Promise((_resolve, reject) => {
+        rejectLater = () => reject(error);
+      });
+    };
+    const profile = requestClient.get('/user/info');
+    const codes = requestClient.get('/auth/codes');
+    await expect(profile).rejects.toMatchObject({ status: 503 });
+    loginState.loginLoading = false;
+    rejectLater();
+    await expect(codes).rejects.toMatchObject({ status: 503 });
+    expect(notifyError).not.toHaveBeenCalled();
+  });
+
   it.each(['/projects', '/auth/codes', '/user/info'])('初始化 %s 失败时不重复提示', async (path) => {
     rejectRequest(503, 'unavailable');
     loginState.loginLoading = true;
