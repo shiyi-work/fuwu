@@ -21,6 +21,17 @@ on:
         default: false
 
   workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "Exact commit, branch, or tag to validate"
+        required: false
+        type: string
+        default: ""
+      build_release_artifact:
+        description: "Archive the built frontend for the release workflow"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
