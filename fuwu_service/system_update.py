@@ -698,7 +698,7 @@ def protect_managed_uv_lock() -> None:
                 or info.st_nlink != 1 or info.st_size != 0):
             raise OSError("unexpected uv lock file")
         if info.st_mode & 0o022:
-            os.fchmod(fd, stat.S_IMODE(info.st_mode) & 0o600)
+            os.fchmod(fd, 0o600)
     finally:
         os.close(fd)
 

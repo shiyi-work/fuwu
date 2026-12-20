@@ -378,6 +378,17 @@ class ManagedRuntimeTests(unittest.TestCase):
             system_update.protect_managed_uv_lock()
         self.assertEqual(stat.S_IMODE(self.lock.stat().st_mode), 0o666)
 
+    def test_group_writable_lock_without_owner_bits_keeps_owner_access(self):
+        # 非 root 测试进程预先打开文件，模拟托管服务能打开 0022 锁文件的条件。
+        with self.lock.open("x+b") as handle:
+            os.fchmod(handle.fileno(), 0o022)
+            with patch.object(system_update.os, "open", return_value=os.dup(handle.fileno())):
+                system_update.protect_managed_uv_lock()
+        self.assertEqual(stat.S_IMODE(self.lock.stat().st_mode), 0o600)
+        with self.lock.open("r+b") as handle:
+            self.assertEqual(handle.read(), b"")
+        _require_protected_tree(self.venv.parent)
+
     def test_server_startup_prepares_lock_before_starting_service(self):
         from fuwu_service import server
 
