@@ -125,7 +125,9 @@ function setupAccessGuard(router: Router) {
     accessStore.setAccessMenus(accessibleMenus);
     accessStore.setAccessRoutes(accessibleRoutes);
     accessStore.setIsAccessChecked(true);
+    // 会话过期后恢复原页面，避免首页重定向丢失查询参数和锚点。
     const redirectPath =
+      (accessStore.loginExpired ? sanitizeRedirectPath(to.fullPath) : undefined) ??
       sanitizeRedirectPath(from.query.redirect) ??
       sanitizeRedirectPath(
         to.path === preferences.app.defaultHomePath

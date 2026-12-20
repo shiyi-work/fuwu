@@ -21,6 +21,9 @@ const api = vi.hoisted(() => ({
 }));
 
 vi.mock('#/api', () => api);
+vi.mock('@vben/preferences', () => ({
+  preferences: { app: { defaultHomePath: '/projects' }, transition: { progress: true } },
+}));
 vi.mock('#/locales', () => ({ $t: (key: string) => key }));
 vi.mock('#/router/routes', () => ({ accessRoutes: [], coreRouteNames: ['Login'] }));
 vi.mock('@vben/access', () => ({
@@ -75,9 +78,10 @@ beforeEach(() => {
 
 describe('管理台登录', () => {
   it('重新认证时项目初始化失败，保持过期状态并允许重试', async () => {
-    const { auth, access } = await createLoginContext();
+    const { auth, access, router } = await createLoginContext();
     api.loginApi.mockResolvedValue({ ...session, user: account });
     await auth.authLogin(credentials);
+    await router.replace('/projects?tab=active#current');
     access.setAccessToken(null);
     access.setLoginExpired(true);
     vi.mocked(notification.success).mockClear();
@@ -92,6 +96,7 @@ describe('管理台登录', () => {
     await auth.authLogin(credentials);
     expect(access.isAccessChecked).toBe(true);
     expect(access.loginExpired).toBe(false);
+    expect(router.currentRoute.value.fullPath).toBe('/projects?tab=active#current');
     expect(notification.success).toHaveBeenCalledOnce();
   });
 
