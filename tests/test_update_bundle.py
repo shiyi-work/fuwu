@@ -100,3 +100,30 @@ def test_refuse_unverified_or_conflicting_assets(tmp_path, dist, failure):
         bundle.include_previous_assets(dist, old, "0.3.0" if indexed else "0.2.9",
                                        "b" * 40 if failure == "revision" else OLD_SHA)
     assert (dist / CURRENT).read_bytes() == b"current-button"
+
+
+def test_budget_excludes_inherited_files(tmp_path, dist, monkeypatch):
+    monkeypatch.setattr(bundle, "MAX_ASSET_BYTES", 32)
+    files = {BUTTON: b"a" * 24, SCRIPT: b"b" * 24}
+    old = previous(tmp_path, files, "0.2.9", frontendAssets={BUTTON: digest(files[BUTTON])})
+    bundle.include_previous_assets(dist, old, "0.3.0", OLD_SHA)
+    assert (dist / BUTTON).read_bytes() == files[BUTTON]
+    assert not (dist / SCRIPT).exists()
+
+
+def test_budget_rejects_oversized_native_set(tmp_path, dist, monkeypatch):
+    monkeypatch.setattr(bundle, "MAX_ASSET_BYTES", 32)
+    files = {BUTTON: b"a" * 17, SCRIPT: b"b" * 16}
+    old = previous(tmp_path, files, "0.2.9", frontendAssets={k: digest(v) for k, v in files.items()})
+    with pytest.raises(ValueError, match="asset budget"):
+        bundle.include_previous_assets(dist, old, "0.3.0", OLD_SHA)
+    assert not (dist / BUTTON).exists()
+    assert not (dist / SCRIPT).exists()
+
+
+def test_budget_limits_current_build_independently(tmp_path, dist, monkeypatch):
+    monkeypatch.setattr(bundle, "MAX_ASSET_BYTES", 32)
+    (dist / CURRENT).write_bytes(b"x" * 33)
+    old = previous(tmp_path, {BUTTON: b"old"})
+    with pytest.raises(ValueError, match="current frontend exceeds asset budget"):
+        bundle.include_previous_assets(dist, old, "0.2.9", OLD_SHA)

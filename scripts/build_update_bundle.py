@@ -31,6 +31,7 @@ FRONTEND_DIST = "frontend/apps/web-antd/dist"
 # Vite 输出的指纹文件可以跨版本并存。入口 HTML、固定名称配置和源码映射只取本次构建。
 ASSET_RE = re.compile(r"(?:(?:js|jse)/[\w.-]+-[\w-]{8}\.js|css/[\w.-]+-[\w-]{8}\.css)", re.ASCII)
 MAX_ASSET_BYTES = 64 * 1024 * 1024
+MAX_BUNDLE_BYTES = 1 << 30
 
 
 def previous_version(version: str) -> str:
@@ -49,16 +50,22 @@ def include_previous_assets(dist: Path, previous: Path, version: str, revision: 
         raise ValueError("expected the previous stable release")
     assets = [item for item in release["assets"] if item.get("name") == archive_name]
     path = previous / archive_name
-    if (len(assets) != 1 or not 0 < path.stat().st_size == assets[0]["size"] <= MAX_ASSET_BYTES
-            or assets[0]["digest"] != "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()):
-        raise ValueError("previous update bundle does not match the release")
+    if len(assets) != 1 or not 0 < path.stat().st_size == assets[0]["size"] <= MAX_BUNDLE_BYTES:
+        raise ValueError("previous update bundle size does not match the release")
+    with path.open("rb") as stream:
+        if assets[0]["digest"] != "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest():
+            raise ValueError("previous update bundle does not match the release")
 
     native = {}
+    native_bytes = 0
     for entry in dist.rglob("*"):
         if entry.is_symlink():
             raise ValueError("frontend assets cannot contain symlinks")
         key = entry.relative_to(dist).as_posix()
         if entry.is_file() and ASSET_RE.fullmatch(key):
+            native_bytes += entry.stat().st_size
+            if native_bytes > MAX_ASSET_BYTES:
+                raise ValueError("current frontend exceeds asset budget")
             native[key] = hashlib.sha256(entry.read_bytes()).hexdigest()
     if not native:
         raise ValueError("current frontend asset list is empty")
@@ -74,20 +81,21 @@ def include_previous_assets(dist: Path, previous: Path, version: str, revision: 
             raise ValueError("previous update manifest does not match the tag")
         # 0.2.8 尚未携带兼容资源。后续只读取索引内的本代文件，避免将更早的版本继续带入。
         members = {}
-        total = 0
         for item in archive:
             if not item.name.startswith(FRONTEND_DIST + "/"):
                 continue
             key = item.name.removeprefix(FRONTEND_DIST + "/")
             if not ASSET_RE.fullmatch(key):
                 continue
-            total += item.size
-            if not item.isfile() or key in members or item.size <= 0 or total > MAX_ASSET_BYTES:
+            if not item.isfile() or key in members or item.size <= 0:
                 raise ValueError("invalid previous frontend asset")
             members[key] = item
         index = dict.fromkeys(members) if old == "0.2.8" else meta.get("frontendAssets")
         if not isinstance(index, dict) or not index or not index.keys() <= members.keys():
             raise ValueError("invalid previous frontend asset index")
+        # 单代限额只约束本次会读取的文件，已淘汰的一代不参与累加。
+        if sum(members[key].size for key in index) > MAX_ASSET_BYTES:
+            raise ValueError("previous frontend exceeds asset budget")
         for key, expected in index.items():
             data = archive.extractfile(members[key]).read()
             actual = hashlib.sha256(data).hexdigest()
