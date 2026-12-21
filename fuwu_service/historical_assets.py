@@ -36,9 +36,7 @@ def _protected(path: Path, *, limit: int = 0) -> os.stat_result:
     return info
 
 
-@lru_cache(maxsize=8)
-def _index(manifest: Path, identity: tuple[int, int, int]) -> dict[str, str]:
-    # 缓存只保存少量清单。文件更换、修改或删除后不得继续依赖旧清单。
+def _index(manifest: Path) -> dict[str, str]:
     meta = json.loads(manifest.read_bytes())
     tag = manifest.parent.name
     if (not isinstance(meta, dict) or meta.get("formatVersion") != 1 or meta.get("project") != "fuwu"
@@ -47,6 +45,21 @@ def _index(manifest: Path, identity: tuple[int, int, int]) -> dict[str, str]:
             or not isinstance(meta.get("frontendAssets"), dict)):
         return {}
     return meta["frontendAssets"]
+
+
+@lru_cache(maxsize=1)
+def _catalog(snapshot: tuple[tuple[Path, int, int, int, int], ...]) -> dict[str, tuple[Path, str]]:
+    # 只保留当前清单集合的索引。顺序查找不会互相驱逐，文件内容不进缓存。
+    catalog: dict[str, tuple[Path, str]] = {}
+    for manifest, *_ in snapshot:
+        try:
+            for key, digest in _index(manifest).items():
+                if (len(key) <= 254 and _ASSET.fullmatch("/" + key)
+                        and isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest)):
+                    catalog.setdefault(key, (manifest.parent, digest))
+        except (OSError, ValueError, RecursionError):
+            continue
+    return catalog
 
 
 def read_historical_asset(path: str) -> bytes | None:
@@ -74,24 +87,27 @@ def read_historical_asset(path: str) -> bytes | None:
         )
     except (OSError, RuntimeError):
         return None
+    snapshot = []
     for _, release in versions:
         try:
             _protected(release)
             manifest = release / "fuwu-update.json"
             info = _protected(manifest, limit=1024 * 1024)
-            digest = _index(manifest, (info.st_ino, info.st_mtime_ns, info.st_size)).get(key)
-            if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
-                continue
-            parent = release
-            for part in (_DIST / key).parent.parts:
-                parent = parent / part
-                _protected(parent)
-            asset = release / _DIST / key
-            _protected(asset, limit=64 * 1024 * 1024)
-            data = asset.read_bytes()
-            if hashlib.sha256(data).hexdigest() == digest:
-                return data
-            return None
-        except (OSError, ValueError, RecursionError):
+            snapshot.append((manifest, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size))
+        except OSError:
             continue
-    return None
+    match = _catalog(tuple(snapshot)).get(key)
+    if match is None:
+        return None
+    release, digest = match
+    try:
+        parent = release
+        for part in (_DIST / key).parent.parts:
+            parent = parent / part
+            _protected(parent)
+        asset = release / _DIST / key
+        _protected(asset, limit=64 * 1024 * 1024)
+        data = asset.read_bytes()
+        return data if hashlib.sha256(data).hexdigest() == digest else None
+    except OSError:
+        return None

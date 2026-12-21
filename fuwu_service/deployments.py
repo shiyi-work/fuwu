@@ -274,7 +274,10 @@ def register_manual_deployment(service: ReleaseService, body: Mapping[str, Any],
     if artifact:
         validate_artifact_name(artifact)
     try:
-        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})", body["deployedAt"]):
+        if not re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?"
+            r"(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])", body["deployedAt"],
+        ):
             raise invalid
         deployed = datetime.fromisoformat(body["deployedAt"])
         if deployed.tzinfo is None or deployed > datetime.now(timezone.utc):

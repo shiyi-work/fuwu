@@ -108,3 +108,11 @@ class ManualDeploymentTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 thread.join()
+
+    def test_timezone_offset_bounds(self):
+        for offset in ("+08:60", "-01:99", "+24:00", "+00:60"):
+            with self.subTest(offset=offset):
+                self.assertEqual(self.call(dict(self.body, deployedAt="2026-01-02T00:15:00" + offset))[0], 422)
+        code, response = self.call(dict(self.body, deployedAt="2026-01-02T00:15:00+05:30"))
+        self.assertEqual(code, 201)
+        self.assertEqual(response["record"]["deployedAt"], "2026-01-01T18:45:00Z")

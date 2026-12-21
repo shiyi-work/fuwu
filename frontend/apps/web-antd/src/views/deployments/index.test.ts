@@ -176,6 +176,33 @@ afterEach(() => {
 });
 
 describe('服务器部署', () => {
+  it('登记另一台服务器成功后仍保留超时请求的重试编号', async () => {
+    await mount();
+    const attempt = async (server: string) => {
+      button('手工补登记').click();
+      await flush();
+      for (const [label, value] of [['已部署版本', '1.2.3'], ['补登记服务器', server], ['实际部署时间', '2025-10-10T09:00']] as const) {
+        const input = host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+        input.value = value;
+        input.dispatchEvent(new Event('input'));
+      }
+      await flush();
+      button('保存登记').click();
+      await flush();
+    };
+    api.registerManualDeploymentApi.mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValue({ project: 'demo', channel: 'beta', version: '1.2.3' });
+    await attempt('server-a');
+    button('取消').click();
+    await flush();
+    await attempt('server-b');
+    await attempt('server-a');
+    const ids = api.registerManualDeploymentApi.mock.calls.map(([body]) => body.requestId);
+    expect(ids).toHaveLength(3);
+    expect(ids[0]).not.toEqual(ids[1]);
+    expect(ids[0]).toEqual(ids[2]);
+  });
+
   it('补登记外部版本，重试复用请求编号，成功后只读取登记列表', async () => {
     await mount();
     button('手工补登记').click();

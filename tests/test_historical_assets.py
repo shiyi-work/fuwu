@@ -122,3 +122,30 @@ def test_historical_versions_use_numeric_order(tmp_path, monkeypatch):
     create_version(tmp_path, "0.12.0", {BUTTON: b"future"})
     assert read_historical_asset("/" + BUTTON) == DATA
     assert read_historical_asset("/" + STYLE) == b"older"
+
+
+def test_repeated_scan_does_not_evict_older_indexes(tmp_path, monkeypatch):
+    monkeypatch.setenv("FUWU_INSTALL_ROOT", str(tmp_path))
+    monkeypatch.setattr("fuwu_service.historical_assets.__version__", "0.4.0")
+    current = create_version(tmp_path, "0.4.0", {})
+    (tmp_path / "current").symlink_to(current, target_is_directory=True)
+    oldest = create_version(tmp_path, "0.2.9", {BUTTON: DATA})
+    for patch in range(10):
+        create_version(tmp_path, f"0.3.{patch}", {STYLE: b"style"})
+    reads = []
+    path_type = type(tmp_path)
+    original_read = path_type.read_bytes
+
+    def read(path):
+        if path.name == "fuwu-update.json":
+            reads.append(path)
+        return original_read(path)
+
+    monkeypatch.setattr(path_type, "read_bytes", read)
+    for _ in range(3):
+        assert read_historical_asset("/" + BUTTON) == DATA
+        assert read_historical_asset("/js/unknown-AAAA0000.js") is None
+    assert len(reads) == 11
+    manifest = oldest / "fuwu-update.json"
+    manifest.write_text(json.dumps({"frontendAssets": {}}))
+    assert read_historical_asset("/" + BUTTON) is None

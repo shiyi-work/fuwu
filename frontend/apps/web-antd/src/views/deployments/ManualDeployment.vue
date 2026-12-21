@@ -7,7 +7,7 @@ import { Alert, Button, Form, Input, Modal, Select } from 'ant-design-vue';
 
 import { registerManualDeploymentApi } from '#/api';
 
-import { deploymentRequestId, secure } from './deployment-options';
+import { deploymentRequestId, localDeploymentTime, secure } from './deployment-options';
 
 const props = defineProps<{
   channel: 'beta' | 'stable';
@@ -38,7 +38,11 @@ function show() {
 
 async function save() {
   if (!open.value || saving.value || !ready.value) return;
-  const date = new Date(form.time);
+  const date = localDeploymentTime(form.time);
+  if (!date) {
+    error.value = '此本地时间不存在，请核对时区和实际部署时间。';
+    return;
+  }
   if (date.getTime() > Date.now()) {
     error.value = '实际部署时间不能晚于现在。';
     return;
@@ -55,7 +59,7 @@ async function save() {
   error.value = '';
   try {
     const record = await registerManualDeploymentApi(payload);
-    pending.clear();
+    pending.delete(key);
     open.value = false;
     emit('saved', record);
   } catch (cause) {
