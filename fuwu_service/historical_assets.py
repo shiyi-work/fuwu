@@ -10,11 +10,18 @@ import stat
 from functools import lru_cache
 from pathlib import Path
 
+from .validation import VERSION_RE
 from .version import __version__
 
 _DIST = Path("frontend/apps/web-antd/dist")
-_TAG = re.compile(r"v[0-9]\.[0-9]\.[0-9]")
 _ASSET = re.compile(r"/(?:(?:js|jse)/[\w.-]+-[\w-]{8}\.js|css/[\w.-]+-[\w-]{8}\.css)", re.ASCII)
+
+
+def _version_key(tag: str) -> tuple[int, ...]:
+    # 历史安装目录沿用更新器的三段版本规则，多位数字不能按文件名排序。
+    if not tag.startswith("v") or len(tag) > 255 or not VERSION_RE.fullmatch(tag[1:]):
+        return ()
+    return tuple(int(part) for part in tag[1:].split("."))
 
 
 def _protected(path: Path, *, limit: int = 0) -> os.stat_result:
@@ -51,8 +58,9 @@ def read_historical_asset(path: str) -> bytes | None:
     root = Path(configured)
     releases = root / "releases"
     current = "v" + __version__
+    current_key = _version_key(current)
     try:
-        if not root.is_absolute() or root.resolve(strict=True) != root or not _TAG.fullmatch(current):
+        if not root.is_absolute() or root.resolve(strict=True) != root or not current_key:
             return None
         _protected(root)
         _protected(releases)
@@ -60,11 +68,13 @@ def read_historical_asset(path: str) -> bytes | None:
         _protected(active)
         if (root / "current").resolve(strict=True) != active or (active / _DIST / key).exists():
             return None
-        versions = sorted((v for v in releases.iterdir() if _TAG.fullmatch(v.name) and v.name < current),
-                          reverse=True)
+        versions = sorted(
+            ((version, v) for v in releases.iterdir() if (version := _version_key(v.name)) and version < current_key),
+            reverse=True,
+        )
     except (OSError, RuntimeError):
         return None
-    for release in versions:
+    for _, release in versions:
         try:
             _protected(release)
             manifest = release / "fuwu-update.json"

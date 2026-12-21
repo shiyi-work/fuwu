@@ -110,3 +110,15 @@ def test_http_get_and_head(layout):
                                   "/js/../config", "//js/button-CQhgJOzw.js", "/js/sub/a-12345678.js"])
 def test_non_fingerprinted_or_nested_files_are_excluded(layout, path):
     assert read_historical_asset(path) is None
+
+
+def test_historical_versions_use_numeric_order(tmp_path, monkeypatch):
+    monkeypatch.setenv("FUWU_INSTALL_ROOT", str(tmp_path))
+    monkeypatch.setattr("fuwu_service.historical_assets.__version__", "0.11.0")
+    current = create_version(tmp_path, "0.11.0", {})
+    (tmp_path / "current").symlink_to(current, target_is_directory=True)
+    create_version(tmp_path, "0.9.9", {STYLE: b"older"})
+    create_version(tmp_path, "0.10.0", {BUTTON: DATA})
+    create_version(tmp_path, "0.12.0", {BUTTON: b"future"})
+    assert read_historical_asset("/" + BUTTON) == DATA
+    assert read_historical_asset("/" + STYLE) == b"older"
