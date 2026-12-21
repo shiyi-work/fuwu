@@ -2,6 +2,12 @@
 
 更新时间为 2026-12-21（UTC）。
 
+## 2026-12-21（UTC）Fuwu 0.2.8 指定公开仓库匿名读取
+
+- 仅对服务端明确列出的公开仓库使用匿名请求，项目说明、最新版本、暂存、后台同步与定时同步共用选择逻辑。授权检查和其他项目保留原有行为。
+- 重点回归包括精确匹配、混合项目轮询、凭据读取失败隔离、请求头校验和 403 不切换身份。本机后端 377 项通过、2 项跳过，506 个子测试通过。管理台 268 项测试、类型检查和生产构建通过。隔离代理、Django 系统及迁移、版本和依赖锁检查通过。发布后检查系统更新任务、SQLite 备份与公开项目真实读取结果。
+- 配置默认关闭，无需数据库迁移或重置现有授权。详见[部署说明](docs/DEPLOYMENT.md#指定公开仓库匿名读取)。
+
 ## 2026-12-21（UTC）Fuwu 0.2.7 线上管理台连续升级验收
 
 - [发行 PR #11](https://github.com/shiyi-work/fuwu/pull/11) 合并至 `3fe0bebc9ea2ec9e5108bcae1d2d9d33442ba01b`。[组织 CI](https://github.com/shiyi-work/fuwu/actions/runs/50700507461) 四项和[正式 CD](https://github.com/shiyi-work/fuwu/actions/runs/50700807688) 七项通过。[v0.2.7](https://github.com/shiyi-work/fuwu/releases/tag/v0.2.7) 于 00:28:24 UTC 发布，保持原有更新逻辑、接口和数据库结构。
