@@ -1,9 +1,14 @@
 """手工补登记只记账，不触发部署或写入发行数据。"""
+import http.client
+import json
+import threading
 import unittest
+from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 
 from fuwu_service.api import handle_api
 from fuwu_service.errors import ReleaseError
+from fuwu_service.server import ApiHandler
 from fuwu_service.core import MemoryObjectStore, RBAC, ReleaseService, SQLiteRepository
 
 
@@ -75,3 +80,31 @@ class ManualDeploymentTests(unittest.TestCase):
         with patch.object(self.rbac, "project_scope", return_value=["other"]):
             self.assertEqual(self.call(query={"includeManual": "true"})[1]["items"], [])
         self.assertEqual(self.call(query={"includeManual": "true"})[1]["items"], [row])
+
+    def test_http_record_and_readback(self):
+        handler = type("ManualRecordHandler", (ApiHandler,), {"service": self.service, "rbac": self.rbac})
+        with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            headers = {"Authorization": "Bearer operator", "Content-Type": "application/json"}
+
+            def request(method, path, body=None):
+                conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+                try:
+                    conn.request(method, path, json.dumps(body) if body else None, headers)
+                    response = conn.getresponse()
+                    return response.status, json.loads(response.read())
+                finally:
+                    conn.close()
+
+            try:
+                path = "/api/deployment-records"
+                code, payload = request("POST", path, self.body)
+                self.assertEqual(code, 201)
+                self.assertEqual(request("POST", path, self.body), (code, payload))
+                self.assertEqual(request("GET", path + "?channel=stable&includeManual=true&project=demo"),
+                                 (200, {"items": [payload["record"]]}))
+                self.assertEqual(request("GET", "/api/deployments?project=demo"), (200, {"items": []}))
+            finally:
+                server.shutdown()
+                thread.join()
