@@ -1,0 +1,87 @@
+"""旧管理台的按需资源读取，仅使用主机上已安装版本的本代清单。"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import stat
+from functools import lru_cache
+from pathlib import Path
+
+from .version import __version__
+
+_DIST = Path("frontend/apps/web-antd/dist")
+_TAG = re.compile(r"v[0-9]\.[0-9]\.[0-9]")
+_ASSET = re.compile(r"/(?:(?:js|jse)/[\w.-]+-[\w-]{8}\.js|css/[\w.-]+-[\w-]{8}\.css)", re.ASCII)
+
+
+def _protected(path: Path, *, limit: int = 0) -> os.stat_result:
+    info = path.lstat()
+    if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        raise OSError
+    if limit:
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
+            raise OSError
+    elif not stat.S_ISDIR(info.st_mode):
+        raise OSError
+    return info
+
+
+@lru_cache(maxsize=8)
+def _index(manifest: Path, identity: tuple[int, int, int]) -> dict[str, str]:
+    # 缓存只保存少量清单。文件更换、修改或删除后不得继续依赖旧清单。
+    meta = json.loads(manifest.read_bytes())
+    tag = manifest.parent.name
+    if (not isinstance(meta, dict) or meta.get("formatVersion") != 1 or meta.get("project") != "fuwu"
+            or meta.get("tag") != tag or meta.get("version") != tag[1:]
+            or not isinstance(meta.get("revision"), str) or not re.fullmatch("[0-9a-f]{40}", meta["revision"])
+            or not isinstance(meta.get("frontendAssets"), dict)):
+        return {}
+    return meta["frontendAssets"]
+
+
+def read_historical_asset(path: str) -> bytes | None:
+    """活动目录未命中时按原指纹查找。禁止复制历史目录或发布未列入索引的继承文件。"""
+    configured = os.environ.get("FUWU_INSTALL_ROOT")
+    if not configured or len(path) > 255 or not _ASSET.fullmatch(path):
+        return None
+    key = path[1:]
+    root = Path(configured)
+    releases = root / "releases"
+    current = "v" + __version__
+    try:
+        if not root.is_absolute() or root.resolve(strict=True) != root or not _TAG.fullmatch(current):
+            return None
+        _protected(root)
+        _protected(releases)
+        active = releases / current
+        _protected(active)
+        if (root / "current").resolve(strict=True) != active or (active / _DIST / key).exists():
+            return None
+        versions = sorted((v for v in releases.iterdir() if _TAG.fullmatch(v.name) and v.name < current),
+                          reverse=True)
+    except (OSError, RuntimeError):
+        return None
+    for release in versions:
+        try:
+            _protected(release)
+            manifest = release / "fuwu-update.json"
+            info = _protected(manifest, limit=1024 * 1024)
+            digest = _index(manifest, (info.st_ino, info.st_mtime_ns, info.st_size)).get(key)
+            if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+                continue
+            parent = release
+            for part in (_DIST / key).parent.parts:
+                parent = parent / part
+                _protected(parent)
+            asset = release / _DIST / key
+            _protected(asset, limit=64 * 1024 * 1024)
+            data = asset.read_bytes()
+            if hashlib.sha256(data).hexdigest() == digest:
+                return data
+            return None
+        except (OSError, ValueError, RecursionError):
+            continue
+    return None
