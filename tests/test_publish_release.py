@@ -53,6 +53,12 @@ def draft(monkeypatch, tmp_path):
             assert "draft=false" in args
             item["draft"] = False
 
+    def ls_remote(args, *, text):
+        ref = "refs/tags/" + TAG
+        assert args[-2:] == [ref, ref + "^{}"] and text
+        return f"{'c' * 40}\t{ref}\n{REV}\t{ref}^{{}}\n"
+
+    monkeypatch.setattr(release.subprocess, "check_output", ls_remote)
     monkeypatch.setattr(release, "gh", gh)
     return item, uploads, remote
 
@@ -101,3 +107,46 @@ def test_never_overwrite_or_publish_on_mismatch(draft, monkeypatch, error):
     with pytest.raises(ValueError):
         release.publish(TAG, REV)
     assert item["draft"] and uploads == ["SHA256SUMS"]
+
+
+@pytest.mark.parametrize("replacement", ["", "b" * 40, "d" * 40])
+def test_remote_tag_changed_on_retry(draft, monkeypatch, replacement):
+    item, uploads, remote = draft
+    release.gh("release", "create", TAG, "--draft", "--verify-tag")
+    release.gh("release", "upload", TAG, "--repo", release.REPO, "dist/SHA256SUMS")
+    ref = f"refs/tags/{TAG}"
+    valid = f"{REV}\t{ref}\n"
+    # Deleted ref, moved ref, or a new annotated tag object for the same commit.
+    changed = f"{replacement}\t{ref}\n" if replacement else ""
+    if replacement.startswith("d"):
+        changed += f"{REV}\t{ref}^{{}}\n"
+    responses = iter([valid, changed])
+    monkeypatch.setattr(release.subprocess, "check_output", lambda *a, **kw: next(responses))
+    with pytest.raises(ValueError, match="Remote tag"):
+        release.publish(TAG, REV)
+    assert item["draft"]
+
+
+@pytest.mark.parametrize("change", ["remove", "replace", "add"])
+def test_draft_changed_during_last_download(draft, monkeypatch, change):
+    item, uploads, remote = draft
+    gh = release.gh
+    downloads = []
+
+    def change_during_read(*args):
+        data = gh(*args)
+        if args[:2] == ("api", "-H"):
+            downloads.append(args[-1])
+            if len(downloads) == 3:
+                if change == "remove":
+                    item["assets"].pop(0)
+                elif change == "replace":
+                    item["assets"][0]["id"] = "another-id"
+                else:
+                    item["assets"].append(dict(item["assets"][0], name="extra"))
+        return data
+
+    monkeypatch.setattr(release, "gh", change_during_read)
+    with pytest.raises(ValueError, match="changed during asset"):
+        release.publish(TAG, REV)
+    assert item["draft"]

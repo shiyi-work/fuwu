@@ -15,6 +15,23 @@ def gh(*args):
     return subprocess.check_output(["gh", *args])
 
 
+def remote_tag(tag, revision):
+    """Check both the remote tag object and its peeled commit, including on retry."""
+    ref = f"refs/tags/{tag}"
+    peeled = ref + "^{}"
+    output = subprocess.check_output([
+        "git", "ls-remote", "--exit-code", "--tags", f"https://github.com/{REPO}.git", ref, peeled,
+    ], text=True)
+    refs = {name: oid for oid, name in (line.split() for line in output.splitlines())}
+    if ref not in refs or refs.get(peeled, refs[ref]) != revision:
+        raise ValueError("Remote tag does not point to the verified commit")
+    return refs[ref]
+
+
+def asset_snapshot(item):
+    return sorted((a["id"], a["name"], a["state"], a["digest"]) for a in item["assets"])
+
+
 def publish(tag, revision):
     if os.environ.get("GITHUB_REPOSITORY") != REPO:
         raise ValueError("Only the authoritative repository may publish")
@@ -56,6 +73,7 @@ def publish(tag, revision):
             seen.add(name)
         return seen
 
+    tag_object = remote_tag(tag, revision)
     item = draft()
     if item is None:
         gh("release", "create", tag, "--repo", REPO, "--draft", "--verify-tag",
@@ -69,6 +87,11 @@ def publish(tag, revision):
     current = draft()
     if current is None or current["id"] != item["id"] or verify_assets(current) != expected:
         raise ValueError("Draft changed or is incomplete")
+    if remote_tag(tag, revision) != tag_object:
+        raise ValueError("Remote tag changed during verification")
+    latest = draft()
+    if latest is None or latest["id"] != current["id"] or asset_snapshot(latest) != asset_snapshot(current):
+        raise ValueError("Draft changed during asset verification")
     gh("api", "--method", "PATCH", f"{API}/{item['id']}", "-F", "draft=false", "-f", "make_latest=true")
 
 
