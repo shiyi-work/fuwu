@@ -135,7 +135,8 @@ def test_late_retry_does_not_promote_old_release(draft, monkeypatch, newer_draft
     assert not item["draft"] and requests == [f"make_latest={policy}"]
 
 
-@pytest.mark.parametrize("replacement", ["", "b" * 40, "d" * 40])
+@pytest.mark.parametrize("replacement", ["", "b" * 40, "d" * 40],
+                         ids=["deleted", "moved", "lightweight-to-annotated-same-commit"])
 def test_remote_tag_changed_on_retry(draft, monkeypatch, replacement):
     item, uploads, remote = draft
     release.gh("release", "create", TAG, "--draft", "--verify-tag")
@@ -153,13 +154,15 @@ def test_remote_tag_changed_on_retry(draft, monkeypatch, replacement):
     assert item["draft"]
 
 
-@pytest.mark.parametrize("change", ["remove", "replace", "add"])
+@pytest.mark.parametrize("change", ["remove", "replace", "add", "publish", "edit"])
 def test_draft_changed_during_last_download(draft, monkeypatch, change):
     item, uploads, remote = draft
     gh = release.gh
     downloads = []
 
     def change_during_read(*args):
+        if args[:2] == ("api", "--method"):
+            pytest.fail("Must not update a draft changed by another publisher")
         data = gh(*args)
         if args[:2] == ("api", "-H"):
             downloads.append(args[-1])
@@ -168,11 +171,15 @@ def test_draft_changed_during_last_download(draft, monkeypatch, change):
                     item["assets"].pop(0)
                 elif change == "replace":
                     item["assets"][0]["id"] = "another-id"
+                elif change == "publish":
+                    item["draft"] = False
+                elif change == "edit":
+                    item["body"] = "Modified during verification"
                 else:
                     item["assets"].append(dict(item["assets"][0], name="extra"))
         return data
 
     monkeypatch.setattr(release, "gh", change_during_read)
-    with pytest.raises(ValueError, match="changed during asset"):
+    with pytest.raises(ValueError, match="changed during asset|published or mismatched"):
         release.publish(TAG, REV)
-    assert item["draft"]
+    assert item["draft"] == (change != "publish")

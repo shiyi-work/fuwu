@@ -177,6 +177,10 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: [resolve, checks, package]
+    # A manual run and a tag push may use different github.ref values.
+    concurrency:
+      group: fuwu-publish-${{ needs.resolve.outputs.release_tag }}
+      cancel-in-progress: false
     if: >-
       needs.resolve.result == 'success' &&
       needs.checks.result == 'success' &&
