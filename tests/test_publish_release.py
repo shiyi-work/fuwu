@@ -51,6 +51,7 @@ def draft(monkeypatch, tmp_path):
         else:
             assert args[:4] == ("api", "--method", "PATCH", release.API + "/42")
             assert "draft=false" in args
+            assert args[-1] in ("make_latest=legacy", "make_latest=false")
             item["draft"] = False
 
     def ls_remote(args, *, text):
@@ -107,6 +108,31 @@ def test_never_overwrite_or_publish_on_mismatch(draft, monkeypatch, error):
     with pytest.raises(ValueError):
         release.publish(TAG, REV)
     assert item["draft"] and uploads == ["SHA256SUMS"]
+
+
+@pytest.mark.parametrize(("newer_draft", "prerelease", "policy"), [
+    (False, False, "false"),
+    (True, False, "legacy"),
+    (False, True, "legacy"),
+])
+def test_late_retry_does_not_promote_old_release(draft, monkeypatch, newer_draft, prerelease, policy):
+    item, uploads, remote = draft
+    release.gh("release", "create", TAG, "--draft", "--verify-tag")
+    gh = release.gh
+    requests = []
+
+    def with_newer_release(*args):
+        if args[:2] == ("api", "--paginate"):
+            pages = json.loads(gh(*args))
+            pages[0].append(dict(tag_name="v1.2.10", draft=newer_draft, prerelease=prerelease))
+            return json.dumps(pages)
+        if args[:2] == ("api", "--method"):
+            requests.append(args[-1])
+        return gh(*args)
+
+    monkeypatch.setattr(release, "gh", with_newer_release)
+    release.publish(TAG, REV)
+    assert not item["draft"] and requests == [f"make_latest={policy}"]
 
 
 @pytest.mark.parametrize("replacement", ["", "b" * 40, "d" * 40])

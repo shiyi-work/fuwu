@@ -48,9 +48,12 @@ def publish(tag, revision):
     if (dist / "SHA256SUMS").read_text().splitlines() != [f"{digests[n]}  {n}" for n in packages]:
         raise ValueError("Invalid release checksums")
 
-    def draft():
+    def releases():
         pages = json.loads(gh("api", "--paginate", "--slurp", f"{API}?per_page=100"))
-        matches = [item for page in pages for item in page if item["tag_name"] == tag]
+        return [item for page in pages for item in page]
+
+    def draft(items):
+        matches = [item for item in items if item["tag_name"] == tag]
         if not matches:
             return None
         item, = matches
@@ -74,25 +77,35 @@ def publish(tag, revision):
         return seen
 
     tag_object = remote_tag(tag, revision)
-    item = draft()
+    item = draft(releases())
     if item is None:
         gh("release", "create", tag, "--repo", REPO, "--draft", "--verify-tag",
            "--target", revision, "--title", tag, "--notes-file", str(notes))
-        item = draft()
+        item = draft(releases())
     if item is None:
         raise ValueError("Draft is not visible")
     missing = expected - verify_assets(item)
     if missing:
         gh("release", "upload", tag, "--repo", REPO, *(str(dist / n) for n in sorted(missing)))
-    current = draft()
+    current = draft(releases())
     if current is None or current["id"] != item["id"] or verify_assets(current) != expected:
         raise ValueError("Draft changed or is incomplete")
     if remote_tag(tag, revision) != tag_object:
         raise ValueError("Remote tag changed during verification")
-    latest = draft()
+    final = releases()
+    latest = draft(final)
     if latest is None or latest["id"] != current["id"] or asset_snapshot(latest) != asset_snapshot(current):
         raise ValueError("Draft changed during asset verification")
-    gh("api", "--method", "PATCH", f"{API}/{item['id']}", "-F", "draft=false", "-f", "make_latest=true")
+    # A delayed retry must not promote an older release over a newer stable one.
+    version = tuple(map(int, tag[1:].split(".")))
+    newer = any(
+        not entry["draft"] and not entry["prerelease"]
+        and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", entry["tag_name"])
+        and tuple(map(int, entry["tag_name"][1:].split("."))) > version
+        for entry in final
+    )
+    make_latest = "false" if newer else "legacy"
+    gh("api", "--method", "PATCH", f"{API}/{item['id']}", "-F", "draft=false", "-f", f"make_latest={make_latest}")
 
 
 if __name__ == "__main__":
