@@ -4,7 +4,9 @@ import json
 import os
 import sqlite3
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from io import BytesIO
 from pathlib import Path
@@ -142,6 +144,36 @@ class MigratedReleaseFlows(unittest.TestCase):
         self.assertEqual(self.service.public_latest_download("demo", "stable")["body"], previous)
         self.rollback("1.0.1")
         self.assertEqual(self.service.repository.get_project("demo")["repository"], "third/demo")
+
+    def test_queue_holding_sqlite_writer_does_not_wait_on_migrating_connection(self):
+        queued_writer, migrating_writer = threading.Event(), threading.Event()
+        shared = self.service.repository.conn
+        shared.execute("PRAGMA busy_timeout=1500")
+        shared.set_trace_callback(lambda sql: migrating_writer.set() if sql == "BEGIN IMMEDIATE" else None)
+        self.addCleanup(shared.set_trace_callback, None)
+        target = DeployTarget("sandbox", "演示", "demo", "stable", "host.invalid", 22, "demo",
+                              self.root / "identity", self.root / "hosts")
+
+        def select_target(repo, fields):
+            self.assertIsNot(repo.conn, shared)
+            self.assertTrue(repo.conn.in_transaction)
+            queued_writer.set()
+            self.assertTrue(migrating_writer.wait(5))
+            return target, None
+
+        body = {"project": "demo", "version": "1.0.0", "channel": "stable", "artifact": "app.tgz",
+                "targetId": target.id, "requestId": "2" * 32}
+        # The fake worker only releases the target lock. No transfer is attempted.
+        with patch.object(deployments, "_target", side_effect=select_target), \
+                patch.object(deployments._executor, "submit", side_effect=lambda *args: args[-1].close()), \
+                ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(deployments.queue_deployment, self.service, body, actor="tester")
+            self.assertTrue(queued_writer.wait(5))
+            self.migrate(self.old, self.new)
+            job = pending.result(timeout=5)
+        self.assertEqual(job["sha256"], safe_digest(b"1.0.0"))
+        self.assertEqual(self.service.repository.get_release("demo", "1.0.0", "stable")["original_repository"],
+                         self.old)
 
     def test_deployment_still_checks_and_sends_exact_old_artifact_without_changing_latest(self):
         self.migrate(self.old, self.new)

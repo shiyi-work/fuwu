@@ -229,6 +229,7 @@ def handle_api(service: ReleaseService, rbac: RBAC, *, method: str, path: str,
                 code, response = 405, {"code": "method_not_allowed", "message": "method is not allowed"}
             else:
                 rbac.require(authorization, "projects.manage")
+                _, permissions = rbac.authenticate(authorization)
                 if "superadmin" not in permissions or rbac.project_scope(authorization) is not None:
                     raise ReleaseError("forbidden", "permission denied", 403)
                 if not request_secure:

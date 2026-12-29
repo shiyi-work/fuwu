@@ -295,11 +295,15 @@ class SQLiteRepository:
             raise ReleaseError("project_not_found", "project was not found", 404)
         if project_value(normalize_repository, project["repository"]) != source:
             raise ReleaseError("project_repository_mismatch", "repository does not match registered project", 409)
-        # Older builds lowercased ".GIT" after removing the optional suffix.
-        # Compare the canonical identity even for those persisted spellings.
+        # Older builds could persist repeated ".GIT" suffixes. Collapse those
+        # aliases only for conflict detection, never for accepting new input.
         others = self.conn.execute("SELECT repository FROM projects WHERE id<>?", (project_id,))
-        if any(project_value(normalize_repository, row["repository"]) == target for row in others):
-            raise ReleaseError("project_repository_conflict", "repository is already registered to another project", 409)
+        for row in others:
+            stored = row["repository"]
+            while stored.lower().endswith(".git.git"):
+                stored = stored[:-4]
+            if project_value(normalize_repository, stored) == target:
+                raise ReleaseError("project_repository_conflict", "repository is already registered to another project", 409)
         return project, target
 
     def repository_history(self, project_id: str) -> RepositoryHistory:
@@ -308,11 +312,14 @@ class SQLiteRepository:
         artifacts = self.list_artifacts_for_releases(r["id"] for r in releases)
         return RepositoryHistory(releases, [dict(row) for row in pointers], artifacts)
 
+    @_serialized
     def migrate_project_repository(
         self, project_id: str, from_repository: str, to_repository: str,
         *, verified: RepositoryHistory | None = None,
     ) -> dict[str, Any]:
         """Recheck the preflight snapshot under the same write transaction as the audit."""
+        if not self._atomic_depth:
+            raise RuntimeError("repository migration requires a transaction")
         project, target = self.migration_target(project_id, from_repository, to_repository)
         if verified is None:
             if self.conn.execute(
@@ -321,9 +328,12 @@ class SQLiteRepository:
             ).fetchone():
                 raise ReleaseError("project_repository_migration_conflict", "project has release history", 409)
         else:
-            if not self._atomic_depth:
-                raise RuntimeError("repository migration requires a transaction")
-            if verified != self.repository_history(project_id):
+            # Python treats 1, 1.0 and True as equal. A manifest digest does not.
+            current = self.repository_history(project_id)
+            if verified != current or any(
+                json_bytes(before["manifest"]) != json_bytes(after["manifest"])
+                for before, after in zip(verified.releases, current.releases, strict=True)
+            ):
                 raise ReleaseError("project_repository_migration_conflict", "release history changed", 409)
             self.conn.executemany(
                 "INSERT INTO release_source_bindings(release_pk, original_repository, source_digest) VALUES(?,?,?)",
@@ -332,7 +342,6 @@ class SQLiteRepository:
             )
         if project_value(normalize_repository, project["repository"]) != target:
             self.conn.execute("UPDATE projects SET repository=? WHERE id=?", (target, project_id))
-            self._commit()
         return self.get_project(project_id)
 
     @_serialized

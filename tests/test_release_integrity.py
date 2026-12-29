@@ -79,6 +79,12 @@ class ReleaseIntegrityTests(unittest.TestCase):
         self.assertEqual(self.repository.list_artifacts(before.releases[0]["id"]),
                          before.artifacts[before.releases[0]["id"]])
 
+    def test_repository_requires_transaction_even_for_empty_migration(self):
+        self.repository.create_project({"id": "demo", "name": "Demo", "repository": "owner/demo"})
+        with self.assertRaisesRegex(RuntimeError, "requires a transaction"):
+            self.repository.migrate_project_repository("demo", "owner/demo", "new/demo")
+        self.assert_not_migrated()
+
     def test_audit_write_failure_rolls_back_pins_and_source_then_allows_retry_and_reverse(self):
         self.publish(self.stage(), "publish")
         original = self.store.objects.copy()
@@ -140,6 +146,18 @@ class ReleaseIntegrityTests(unittest.TestCase):
         get.assert_not_called()
         self.assertEqual((duplicate.exception.code, duplicate.exception.status), ("project_repository_conflict", 409))
         self.assert_not_migrated()
+
+    def test_legacy_repeated_git_suffix_only_blocks_a_colliding_target(self):
+        self.publish(self.stage(), "publish")
+        self.repository.create_project({"id": "other", "name": "Other", "repository": "other/demo"})
+        with self.repository.conn:
+            self.repository.conn.execute("UPDATE projects SET repository='other/demo.git.git' WHERE id='other'")
+        with self.assertRaises(ReleaseError) as conflict:
+            self.migrate_source(target="Other/Demo")
+        self.assertEqual(conflict.exception.code, "project_repository_conflict")
+        self.assert_not_migrated()
+        self.assertEqual(self.migrate_source()[0], 200)
+        self.assertEqual(self.repository.get_project("other")["repository"], "other/demo.git.git")
 
     def test_reader_never_observes_an_aborted_migration(self):
         self.publish(self.stage(), "publish")
@@ -212,6 +230,22 @@ class ReleaseIntegrityTests(unittest.TestCase):
         self.assertEqual(changed.exception.code, "storage_verification_failed")
         self.assert_not_migrated()
 
+    def test_invalid_channel_history_is_rejected_before_migration(self):
+        self.publish(self.stage(), "publish")
+        history = self.repository.repository_history("demo")
+        pointer, = history.pointers
+        release, = history.releases
+        for reason, snapshot in (
+            ("missing pointer", history._replace(pointers=[])),
+            ("wrong release", history._replace(pointers=[{**pointer, "release_pk": "unknown"}])),
+            ("unpublished", history._replace(releases=[{**release, "status": "pending"}])),
+        ):
+            with self.subTest(reason=reason), patch.object(self.repository, "repository_history", return_value=snapshot):
+                with self.assertRaises(ReleaseError) as err:
+                    self.migrate_source()
+                self.assertEqual(err.exception.code, "project_repository_migration_conflict")
+                self.assert_not_migrated()
+
     def test_migration_rechecks_local_snapshot_after_preflight(self):
         self.publish(self.stage(), "publish")
         read = self.store.get_object
@@ -224,6 +258,24 @@ class ReleaseIntegrityTests(unittest.TestCase):
             return read(key)
 
         with patch.object(self.store, "get_object", side_effect=concurrent_change), self.assertRaises(ReleaseError) as err:
+            self.migrate_source()
+        self.assertEqual(err.exception.code, "project_repository_migration_conflict")
+        self.assert_not_migrated()
+
+    def test_preflight_rejects_type_change_even_if_python_values_compare_equal(self):
+        self.publish(self.stage(), "publish")
+        read = self.store.get_object
+        manifest = json.loads(read(self.manifest_key))
+        self.assertIs(type(manifest["schemaVersion"]), int)
+        manifest["schemaVersion"] = True
+
+        def change_type(key):
+            if key == self.pointer_key:
+                with self.repository.conn:
+                    self.repository.conn.execute("UPDATE releases SET manifest_json=?", (json.dumps(manifest),))
+            return read(key)
+
+        with patch.object(self.store, "get_object", side_effect=change_type), self.assertRaises(ReleaseError) as err:
             self.migrate_source()
         self.assertEqual(err.exception.code, "project_repository_migration_conflict")
         self.assert_not_migrated()

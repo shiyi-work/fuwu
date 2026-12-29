@@ -117,15 +117,16 @@ class ReleaseService:
         return {"name": name, "key": artifact["object_key"], "size": artifact["size"], "sha256": artifact["sha256"]}
 
     def deployment_artifact(self, project: str, channel: str, version: str, name: str, *,
-                            verify_storage: bool = False) -> dict[str, Any]:
+                            verify_storage: bool = False, repository: SQLiteRepository | None = None) -> dict[str, Any]:
         """按指定渠道的已发布记录定位单个制品，不读取或移动 latest 指针。"""
-        registered = self.repository.get_project(project)
+        repo = self.repository if repository is None else repository
+        registered = repo.get_project(project)
         if not registered or not registered["active"]:
             raise ReleaseError("project_not_found", "project was not found", 404)
-        release = self.repository.get_release(project, validate_version(version), validate_channel(channel))
+        release = repo.get_release(project, validate_version(version), validate_channel(channel))
         if not release or release["status"] != "published":
             raise ReleaseError("release_not_found", "published release was not found", 404)
-        artifact = next((item for item in self.repository.list_artifacts(release["id"]) if item["name"] == name), None)
+        artifact = next((item for item in repo.list_artifacts(release["id"]) if item["name"] == name), None)
         if not artifact or name in {"manifest.json", "SHA256SUMS"} or artifact["size"] <= 0:
             raise ReleaseError("invalid_deploy_artifact", "deployment artifact is invalid", 422)
         immutable, _, _ = self._keys(project, version, channel)
