@@ -38,14 +38,17 @@ def draft(monkeypatch, tmp_path):
             assert not item and "--draft" in args and "--verify-tag" in args
             item.update(id=42, tag_name=TAG, name=TAG, target_commitish=REV,
                         body="Release notes", draft=True, prerelease=False, assets=[])
-        elif args[:2] == ("release", "upload"):
-            assert "--clobber" not in args
-            for path in map(Path, args[5:]):
-                uploads.append(path.name)
-                data = path.read_bytes()
-                remote[path.name] = data
-                item["assets"].append(dict(name=path.name, state="uploaded", id=path.name,
-                                           digest="sha256:" + hashlib.sha256(data).hexdigest()))
+        elif args[:3] == ("api", "--method", "POST"):
+            path = Path(args[-1])
+            assert args[3] == f"https://uploads.github.com/{release.API}/42/assets?name={path.name}"
+            assert item["id"] == 42 and item["draft"] and path.name not in remote
+            uploads.append(path.name)
+            data = path.read_bytes()
+            remote[path.name] = data
+            asset = dict(name=path.name, state="uploaded", id=path.name,
+                         digest="sha256:" + hashlib.sha256(data).hexdigest())
+            item["assets"].append(asset)
+            return json.dumps(asset)
         elif args[:2] == ("api", "-H"):
             return remote[args[-1].split("/")[-1]]
         else:
@@ -62,6 +65,12 @@ def draft(monkeypatch, tmp_path):
     monkeypatch.setattr(release.subprocess, "check_output", ls_remote)
     monkeypatch.setattr(release, "gh", gh)
     return item, uploads, remote
+
+
+def partial_upload():
+    release.gh("release", "create", TAG, "--draft", "--verify-tag")
+    release.gh("api", "--method", "POST", f"https://uploads.github.com/{release.API}/42/assets?name=SHA256SUMS",
+               "--input", "dist/SHA256SUMS")
 
 
 def test_resume_after_failed_readback(draft, monkeypatch):
@@ -84,8 +93,7 @@ def test_resume_after_failed_readback(draft, monkeypatch):
 
 def test_repair_only_missing_files(draft):
     item, uploads, remote = draft
-    release.gh("release", "create", TAG, "--draft", "--verify-tag")
-    release.gh("release", "upload", TAG, "--repo", release.REPO, "dist/SHA256SUMS")
+    partial_upload()
     release.publish(TAG, REV)
     assert not item["draft"] and len(uploads) == len(set(uploads)) == 3
 
@@ -93,8 +101,7 @@ def test_repair_only_missing_files(draft):
 @pytest.mark.parametrize("error", ["mirror", "target", "unexpected", "mismatch", "checksum"])
 def test_never_overwrite_or_publish_on_mismatch(draft, monkeypatch, error):
     item, uploads, remote = draft
-    release.gh("release", "create", TAG, "--draft", "--verify-tag")
-    release.gh("release", "upload", TAG, "--repo", release.REPO, "dist/SHA256SUMS")
+    partial_upload()
     if error == "mirror":
         monkeypatch.setenv("GITHUB_REPOSITORY", "mirror/fuwu")
     elif error == "target":
@@ -126,7 +133,7 @@ def test_late_retry_does_not_promote_old_release(draft, monkeypatch, newer_draft
             pages = json.loads(gh(*args))
             pages[0].append(dict(tag_name="v1.2.10", draft=newer_draft, prerelease=prerelease))
             return json.dumps(pages)
-        if args[:2] == ("api", "--method"):
+        if args[:3] == ("api", "--method", "PATCH"):
             requests.append(args[-1])
         return gh(*args)
 
@@ -139,15 +146,14 @@ def test_late_retry_does_not_promote_old_release(draft, monkeypatch, newer_draft
                          ids=["deleted", "moved", "lightweight-to-annotated-same-commit"])
 def test_remote_tag_changed_on_retry(draft, monkeypatch, replacement):
     item, uploads, remote = draft
-    release.gh("release", "create", TAG, "--draft", "--verify-tag")
-    release.gh("release", "upload", TAG, "--repo", release.REPO, "dist/SHA256SUMS")
+    partial_upload()
     ref = f"refs/tags/{TAG}"
     valid = f"{REV}\t{ref}\n"
     # Deleted ref, moved ref, or a new annotated tag object for the same commit.
     changed = f"{replacement}\t{ref}\n" if replacement else ""
     if replacement.startswith("d"):
         changed += f"{REV}\t{ref}^{{}}\n"
-    responses = iter([valid, changed])
+    responses = iter([valid, valid, valid, changed])
     monkeypatch.setattr(release.subprocess, "check_output", lambda *a, **kw: next(responses))
     with pytest.raises(ValueError, match="Remote tag"):
         release.publish(TAG, REV)
@@ -161,7 +167,7 @@ def test_draft_changed_during_last_download(draft, monkeypatch, change):
     downloads = []
 
     def change_during_read(*args):
-        if args[:2] == ("api", "--method"):
+        if args[:3] == ("api", "--method", "PATCH"):
             pytest.fail("Must not update a draft changed by another publisher")
         data = gh(*args)
         if args[:2] == ("api", "-H"):
@@ -183,3 +189,22 @@ def test_draft_changed_during_last_download(draft, monkeypatch, change):
     with pytest.raises(ValueError, match="changed during asset|published or mismatched"):
         release.publish(TAG, REV)
     assert item["draft"] == (change != "publish")
+
+
+def test_same_tag_replacement_before_upload(draft, monkeypatch):
+    item, uploads, remote = draft
+    partial_upload()
+    gh = release.gh
+
+    def replace_during_read(*args):
+        if args[:2] == ("api", "--method"):
+            pytest.fail("No uploads or publication after replacement")
+        data = gh(*args)
+        if args[:2] == ("api", "-H"):
+            item["id"] = 99
+        return data
+
+    monkeypatch.setattr(release, "gh", replace_during_read)
+    with pytest.raises(ValueError, match="changed before upload"):
+        release.publish(TAG, REV)
+    assert item["draft"] and uploads == ["SHA256SUMS"]

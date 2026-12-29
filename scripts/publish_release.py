@@ -85,10 +85,24 @@ def publish(tag, revision):
     if item is None:
         raise ValueError("Draft is not visible")
     missing = expected - verify_assets(item)
-    if missing:
-        gh("release", "upload", tag, "--repo", REPO, *(str(dist / n) for n in sorted(missing)))
+    for name in sorted(missing):
+        # Pin the upload to the verified ID, even if the tag gets another draft.
+        target = draft(releases())
+        if target is None or target["id"] != item["id"] or asset_snapshot(target) != asset_snapshot(item):
+            raise ValueError("Draft changed before upload")
+        if remote_tag(tag, revision) != tag_object:
+            raise ValueError("Remote tag changed before upload")
+        url = f"https://uploads.github.com/{API}/{item['id']}/assets?name={name}"
+        result = gh("api", "--method", "POST", url, "-H", "Content-Type: application/octet-stream",
+                    "--input", str(dist / name))
+        asset = json.loads(result)
+        if (asset["name"] != name or asset["state"] != "uploaded"
+                or asset["digest"] != "sha256:" + digests[name]):
+            raise ValueError("Upload did not match the verified build")
+        item["assets"].append(asset)
     current = draft(releases())
-    if current is None or current["id"] != item["id"] or verify_assets(current) != expected:
+    if (current is None or current["id"] != item["id"] or asset_snapshot(current) != asset_snapshot(item)
+            or verify_assets(current) != expected):
         raise ValueError("Draft changed or is incomplete")
     if remote_tag(tag, revision) != tag_object:
         raise ValueError("Remote tag changed during verification")
