@@ -1,0 +1,76 @@
+"""Publish the verified CD artifacts, resuming only a matching, intact draft."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+
+REPO = "shiyi-work/fuwu"
+API = f"repos/{REPO}/releases"
+
+
+def gh(*args):
+    return subprocess.check_output(["gh", *args])
+
+
+def publish(tag, revision):
+    if os.environ.get("GITHUB_REPOSITORY") != REPO:
+        raise ValueError("Only the authoritative repository may publish")
+    if not re.fullmatch(r"v[0-9]\.[0-9]\.[0-9]", tag) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("Expected a version tag and a full commit SHA")
+    notes = Path("docs/releases") / f"{tag[1:]}.md"
+    body = notes.read_text(encoding="utf-8").strip()
+    dist = Path("dist")
+    packages = [f"fuwu-{revision}.tar.gz", f"fuwu-update-{tag[1:]}.tar.gz"]
+    expected = set(packages) | {"SHA256SUMS"}
+    if {p.name for p in dist.iterdir()} != expected or not body:
+        raise ValueError("Unexpected release inputs")
+    digests = {name: hashlib.sha256((dist / name).read_bytes()).hexdigest() for name in expected}
+    if (dist / "SHA256SUMS").read_text().splitlines() != [f"{digests[n]}  {n}" for n in packages]:
+        raise ValueError("Invalid release checksums")
+
+    def draft():
+        pages = json.loads(gh("api", "--paginate", "--slurp", f"{API}?per_page=100"))
+        matches = [item for page in pages for item in page if item["tag_name"] == tag]
+        if not matches:
+            return None
+        item, = matches
+        if (not item["draft"] or item["prerelease"] or item["name"] != tag
+                or item["target_commitish"] != revision
+                or (item["body"] or "").replace("\r\n", "\n").strip() != body):
+            raise ValueError("Refusing to modify a published or mismatched release")
+        return item
+
+    def verify_assets(item):
+        seen = set()
+        for asset in item["assets"]:
+            name = asset["name"]
+            if name not in expected or name in seen or asset["state"] != "uploaded":
+                raise ValueError("Unexpected draft asset")
+            data = gh("api", "-H", "Accept: application/octet-stream", f"{API}/assets/{asset['id']}")
+            if (asset["digest"] != "sha256:" + digests[name]
+                    or hashlib.sha256(data).hexdigest() != digests[name]):
+                raise ValueError("Draft asset differs from the verified build")
+            seen.add(name)
+        return seen
+
+    item = draft()
+    if item is None:
+        gh("release", "create", tag, "--repo", REPO, "--draft", "--verify-tag",
+           "--target", revision, "--title", tag, "--notes-file", str(notes))
+        item = draft()
+    if item is None:
+        raise ValueError("Draft is not visible")
+    missing = expected - verify_assets(item)
+    if missing:
+        gh("release", "upload", tag, "--repo", REPO, *(str(dist / n) for n in sorted(missing)))
+    current = draft()
+    if current is None or current["id"] != item["id"] or verify_assets(current) != expected:
+        raise ValueError("Draft changed or is incomplete")
+    gh("api", "--method", "PATCH", f"{API}/{item['id']}", "-F", "draft=false", "-f", "make_latest=true")
+
+
+if __name__ == "__main__":
+    publish(os.environ["RELEASE_TAG"], os.environ["SOURCE_SHA"])

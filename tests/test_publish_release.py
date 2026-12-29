@@ -1,0 +1,103 @@
+"""Exercise publication with an in-memory GitHub release and local sample artifacts."""
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from scripts import publish_release as release
+
+
+TAG = "v1.2.3"
+REV = "a" * 40
+
+
+@pytest.fixture
+def draft(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GITHUB_REPOSITORY", release.REPO)
+    notes = Path("docs/releases/1.2.3.md")
+    notes.parent.mkdir(parents=True)
+    notes.write_text("Release notes\n")
+    dist = Path("dist")
+    dist.mkdir()
+    sums = []
+    for name in (f"fuwu-{REV}.tar.gz", "fuwu-update-1.2.3.tar.gz"):
+        data = name.encode()
+        (dist / name).write_bytes(data)
+        sums.append(f"{hashlib.sha256(data).hexdigest()}  {name}\n")
+    (dist / "SHA256SUMS").write_text("".join(sums))
+    item = {}
+    uploads = []
+    remote = {}
+
+    def gh(*args):
+        if args[:2] == ("api", "--paginate"):
+            return json.dumps([[], [item] if item else []])
+        if args[:2] == ("release", "create"):
+            assert not item and "--draft" in args and "--verify-tag" in args
+            item.update(id=42, tag_name=TAG, name=TAG, target_commitish=REV,
+                        body="Release notes", draft=True, prerelease=False, assets=[])
+        elif args[:2] == ("release", "upload"):
+            assert "--clobber" not in args
+            for path in map(Path, args[5:]):
+                uploads.append(path.name)
+                data = path.read_bytes()
+                remote[path.name] = data
+                item["assets"].append(dict(name=path.name, state="uploaded", id=path.name,
+                                           digest="sha256:" + hashlib.sha256(data).hexdigest()))
+        elif args[:2] == ("api", "-H"):
+            return remote[args[-1].split("/")[-1]]
+        else:
+            assert args[:4] == ("api", "--method", "PATCH", release.API + "/42")
+            assert "draft=false" in args
+            item["draft"] = False
+
+    monkeypatch.setattr(release, "gh", gh)
+    return item, uploads, remote
+
+
+def test_resume_after_failed_readback(draft, monkeypatch):
+    item, uploads, remote = draft
+    gh = release.gh
+
+    def bad_read(*args):
+        return b"truncated" if args[:2] == ("api", "-H") else gh(*args)
+
+    monkeypatch.setattr(release, "gh", bad_read)
+    with pytest.raises(ValueError, match="differs"):
+        release.publish(TAG, REV)
+    assert item["draft"] and len(uploads) == 3
+    monkeypatch.setattr(release, "gh", gh)
+    release.publish(TAG, REV)
+    assert not item["draft"] and len(uploads) == 3
+    with pytest.raises(ValueError, match="published"):
+        release.publish(TAG, REV)
+
+
+def test_repair_only_missing_files(draft):
+    item, uploads, remote = draft
+    release.gh("release", "create", TAG, "--draft", "--verify-tag")
+    release.gh("release", "upload", TAG, "--repo", release.REPO, "dist/SHA256SUMS")
+    release.publish(TAG, REV)
+    assert not item["draft"] and len(uploads) == len(set(uploads)) == 3
+
+
+@pytest.mark.parametrize("error", ["mirror", "target", "unexpected", "mismatch", "checksum"])
+def test_never_overwrite_or_publish_on_mismatch(draft, monkeypatch, error):
+    item, uploads, remote = draft
+    release.gh("release", "create", TAG, "--draft", "--verify-tag")
+    release.gh("release", "upload", TAG, "--repo", release.REPO, "dist/SHA256SUMS")
+    if error == "mirror":
+        monkeypatch.setenv("GITHUB_REPOSITORY", "mirror/fuwu")
+    elif error == "target":
+        item["target_commitish"] = "b" * 40
+    elif error == "unexpected":
+        item["assets"].append({"name": "other"})
+    elif error == "mismatch":
+        remote["SHA256SUMS"] = b"bad"
+    else:
+        Path("dist/SHA256SUMS").write_text("")
+    with pytest.raises(ValueError):
+        release.publish(TAG, REV)
+    assert item["draft"] and uploads == ["SHA256SUMS"]
